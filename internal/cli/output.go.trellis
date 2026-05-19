@@ -1,0 +1,37 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+
+Feature: CLI Output Formatting
+  "Formats command data and errors for human-readable and JSON CLI output."
+
+  Provides:
+    - cli.writeJSON
+    - cli.writeItem
+    - cli.writeError
+    - cli.errorCode
+
+  Consumes:
+    - domain.Item
+    - store.ExpectedErrors
+
+  Invariants:
+    - Data emitted while '--json' is set MUST be valid JSON
+    - Errors emitted while '--json' is set MUST include a stable machine-readable 'code'
+    - Human-readable errors MUST remain compact and deterministic
+
+  OutOfScope:
+    - Command execution
+    - Storage root discovery
+    - Domain state transition validation
+
+  Scenario (happy-path): JSON item is written
+    Given JSON output is enabled
+    When an item is emitted
+    Then the output is a JSON object representing the item
+
+  Scenario (negative): Known error is written
+    Given JSON output is enabled
+    When a known storage error is emitted
+    Then the output includes a stable error code

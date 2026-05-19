@@ -1,0 +1,40 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+@allow-many-consumes: "Queue command group coordinates queue subcommands, storage input types, references, and output helpers."
+
+Feature: Queue CLI Commands
+  "Registers queue management commands over the storage contract."
+
+  Provides:
+    - cli.newQueueCommand
+
+  Consumes:
+    - cobra.Command
+    - store.Store
+    - store.QueueRef
+    - store.CreateQueueInput
+    - store.ListQueuesFilter
+    - store.ExpectedErrors
+    - cli.writeJSON
+
+  Invariants:
+    - Queue commands MUST NOT prompt interactively
+    - Queue destroy MUST require '-f' or '--force'
+    - Queue list MUST preserve store-provided ordering
+
+  OutOfScope:
+    - Item command behavior
+    - Storage backend mechanics
+    - Config discovery
+
+  Scenario (happy-path): Queue is created
+    Given a user runs 'contextq queue create "agent instructions" --name "work"'
+    When the command succeeds
+    Then it prints the new queue identifier
+
+  Scenario (negative): Destroy without force
+    Given a user runs 'contextq queue destroy work'
+    When the '-f' flag is absent
+    Then the command fails without prompting

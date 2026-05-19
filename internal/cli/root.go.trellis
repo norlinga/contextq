@@ -1,0 +1,43 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+@allow-many-consumes: "Root command is the application edge that wires command groups, backend construction, and one-shot error routing."
+
+Feature: CLI Root Command
+  "Builds and executes the root contextq command over registered command groups."
+
+  Provides:
+    - cli.Execute
+    - cli.NewRootCommand
+
+  Consumes:
+    - cobra.Command
+    - fsstore.New
+    - store.Store
+    - cli.newQueueCommand
+    - cli.newItemCommand
+    - cli.storageRoot(rootOverride, configPath) -> string | error
+    - cli.writeError
+
+  Invariants:
+    - Root execution MUST register queue and item command groups
+    - Root execution MUST route errors through CLI output formatting exactly once
+    - Store construction MUST remain behind the backend-neutral storage interface
+    - The '--root' flag MUST provide the filesystem storage root override
+
+  OutOfScope:
+    - Queue subcommand behavior
+    - Item subcommand behavior
+    - Output formatting details
+    - Config discovery details
+
+  Scenario (happy-path): Root command executes
+    Given valid command arguments
+    When Execute is called
+    Then the matching registered command runs
+
+  Scenario (negative): Command fails
+    Given invalid command arguments
+    When a command fails
+    Then Execute returns the error after writing it once

@@ -1,0 +1,42 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+
+Feature: Queue Domain Model
+  "Defines queue, item, event, and state transition contracts for contextq."
+
+  Provides:
+    - domain.ItemState
+    - domain.EventType
+    - domain.ValidTransition(from, to) -> bool
+    - domain.Queue
+    - domain.Item
+    - domain.ItemEvent
+    - domain.QueueDetails
+    - domain.ItemDetails
+
+  Invariants:
+    - An item in terminal state 'DONE', 'FAILED', or 'CANCELED' MUST NOT transition to another state
+    - An item MUST transition from 'AVAILABLE' to 'CLAIMED' before it can become 'DONE' or 'FAILED'
+    - Each enqueue lifecycle MUST have a distinct item identifier even when keys repeat
+
+  OutOfScope:
+    - Persistent storage mechanics
+    - CLI argument parsing
+    - Queue reference resolution
+
+  Scenario (happy-path): Claimed item completes
+    Given an item in state 'CLAIMED'
+    When it transitions to 'DONE'
+    Then the transition is valid
+
+  Scenario (negative): Available item completes directly
+    Given an item in state 'AVAILABLE'
+    When it transitions to 'DONE'
+    Then the transition is rejected
+
+  Scenario (edge): Terminal item is touched again
+    Given an item in state 'FAILED'
+    When any later state is requested
+    Then the transition is rejected

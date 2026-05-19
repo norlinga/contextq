@@ -1,0 +1,38 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+@allow-no-negative-scenario: "Configuration helpers return ordinary errors and have no additional domain-specific failure policy."
+
+Feature: CLI Config Discovery
+  "Resolves the filesystem storage root from explicit config, discovered config, or defaults."
+
+  Provides:
+    - cli.storageRoot(rootOverride, configPath) -> string | error
+    - cli.discoverConfig() -> string, bool
+
+  Invariants:
+    - Explicit '--root' paths MUST take precedence over config files
+    - Explicit '--config' paths MUST take precedence over discovered config files
+    - Config discovery MUST walk upward from the current working directory
+    - Missing config MUST fall back to './contextq/' resolved from the current working directory
+
+  OutOfScope:
+    - Storage backend construction
+    - Command registration
+    - Output and error formatting
+
+  Scenario (happy-path): Explicit root is used
+    Given a root override is provided
+    When the storage root is resolved
+    Then the root comes from the override path
+
+  Scenario (happy-path): Explicit config is used
+    Given a config path is provided
+    When the storage root is resolved
+    Then the root comes from that config file
+
+  Scenario (edge): Config is discovered upward
+    Given the current directory is below a directory containing 'contextq.config'
+    When the storage root is resolved
+    Then the discovered config is used

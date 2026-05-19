@@ -1,0 +1,43 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+@allow-many-consumes: "Storage boundary exports a backend-independent interface over the domain model types it returns and accepts."
+
+Feature: Storage Contract
+  "Defines the backend-independent storage interface used by the CLI."
+
+  Provides:
+    - store.Store
+    - store.QueueRef
+    - store.CreateQueueInput
+    - store.ListQueuesFilter
+    - store.ListItemsFilter
+    - store.ExpectedErrors
+
+  Consumes:
+    - domain.Queue
+    - domain.QueueDetails
+    - domain.Item
+    - domain.ItemDetails
+    - domain.ItemEvent
+    - domain.ItemState
+
+  Invariants:
+    - Store methods MUST expose domain operations rather than raw filesystem or SQL primitives
+    - Mutating item methods MUST resolve key-based operations to a concrete item lifecycle internally
+    - Implementations MUST preserve deterministic errors for expected v1 failure cases
+
+  OutOfScope:
+    - Backend-specific locking and serialization
+    - CLI presentation and process exit behavior
+
+  Scenario (happy-path): CLI depends on storage abstraction
+    Given a command needs queue data
+    When it calls a Store method
+    Then the command remains independent from backend mechanics
+
+  Scenario (negative): Raw backend detail leaks
+    Given a caller needs to push an item
+    When the API would require direct journal or SQL manipulation
+    Then the storage contract is insufficient

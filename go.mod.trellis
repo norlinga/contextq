@@ -1,0 +1,28 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+
+Feature: Go Module Definition
+  "Declares the contextq Go module and its direct application dependencies."
+
+  Provides:
+    - Module:github.com/norlinga/contextq
+
+  Invariants:
+    - The module path MUST remain 'github.com/norlinga/contextq' unless all import paths are migrated together
+    - Direct dependencies SHOULD be limited to libraries that materially improve CLI, identity, locking, or storage behavior
+
+  OutOfScope:
+    - Runtime configuration and command behavior
+    - Storage implementation details
+
+  Scenario (happy-path): Module dependencies resolve
+    Given a fresh checkout of the repository
+    When Go module dependencies are downloaded
+    Then packages importing 'github.com/norlinga/contextq/internal/...' compile consistently
+
+  Scenario (negative): Dependency sprawl is proposed
+    Given a new dependency is added
+    When the dependency does not support a contract-bearing application concern
+    Then the dependency SHOULD be rejected or moved behind a narrower abstraction

@@ -1,0 +1,15 @@
+# Build artifacts
+/bin/
+
+# Local contextq runtime data and scratch config
+/contextq/
+/.contextq-data/
+/contextq.config
+
+# Local agent/editor instructions and private workspace state
+/.agents/
+/AGENTS.md
+/CLAUDE.md
+
+# Working notes
+/docs/trellis-observations.md

@@ -1,0 +1,48 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+
+Feature: Developer Validation Targets
+  "Provides repeatable local validation commands for tests, vet, and Trellis lint."
+
+  Provides:
+    - MakeTarget:check
+    - MakeTarget:build
+    - MakeTarget:install
+    - MakeTarget:test
+    - MakeTarget:vet
+    - MakeTarget:trellis-lint
+
+  Invariants:
+    - The 'check' target MUST run Go tests, Go vet, and Trellis lint
+    - The 'build' target MUST compile the contextq CLI binary
+    - The 'build' target MUST NOT require VCS metadata to be present
+    - The 'install' target MUST copy the built binary into the configured bindir
+    - Go validation targets MUST use a writable local Go cache by default
+    - Trellis lint MUST include every source sidecar in the repository
+
+  OutOfScope:
+    - Release packaging
+    - Dependency installation
+    - CI provider configuration
+
+  Scenario (happy-path): Full validation runs
+    Given a developer runs 'make check'
+    When all validation steps pass
+    Then tests, vet, and Trellis lint have all completed successfully
+
+  Scenario (happy-path): Binary builds
+    Given a developer runs 'make build'
+    When compilation succeeds
+    Then a contextq binary exists under 'bin/'
+
+  Scenario (happy-path): Binary installs
+    Given a developer runs 'make install'
+    When compilation and copy succeed
+    Then 'contextq' exists under the configured bindir
+
+  Scenario (negative): A validation step fails
+    Given one validation command fails
+    When 'make check' is running
+    Then the target exits non-zero

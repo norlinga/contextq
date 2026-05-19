@@ -1,0 +1,46 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+@allow-many-consumes: "Item command coordinator binds item subcommands to storage filters, queue references, item state parsing, and output helpers."
+
+Feature: Item CLI Commands
+  "Registers item lifecycle commands over the storage contract."
+
+  Provides:
+    - cli.newItemCommand
+    - cli.parseState
+
+  Consumes:
+    - cobra.Command
+    - store.Store
+    - store.QueueRef
+    - store.ListItemsFilter
+    - domain.ItemState
+    - cli.writeItem
+    - cli.writeJSON
+
+  Invariants:
+    - Item update MUST validate requested states before calling storage
+    - Item pop MUST return a claimed lifecycle, not merely inspect the next key
+    - Item list filters MUST pass state, key, and limit constraints through to storage
+
+  OutOfScope:
+    - Queue command behavior
+    - Storage backend mechanics
+    - Config discovery
+
+  Scenario (happy-path): Item is claimed
+    Given a queue has an available item
+    When a user runs 'contextq item pop <queue>'
+    Then the returned item is in state 'CLAIMED'
+
+  Scenario (negative): Invalid state is requested
+    Given a user runs 'contextq item update <queue> <key> bogus'
+    When the command validates arguments
+    Then it fails before calling storage
+
+  Scenario (edge): Items are filtered
+    Given a queue has multiple items
+    When a user lists items with state, key, or limit filters
+    Then only matching items are emitted

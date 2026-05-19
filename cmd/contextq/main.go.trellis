@@ -1,0 +1,28 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-05-17
+@reviewed: 2026-05-17
+@allow-no-negative-scenario: "The entry point delegates failures to the CLI root command and has no independent failure mode."
+
+Feature: ContextQ Program Entry Point
+  "Starts the contextq CLI process by delegating command construction and execution."
+
+  Provides:
+    - main.main
+
+  Consumes:
+    - cli.Execute
+
+  Invariants:
+    - The entry point MUST NOT contain domain, storage, or command business logic
+    - Process exit status MUST reflect the result returned by the CLI layer
+
+  OutOfScope:
+    - Command registration
+    - Storage backend behavior
+    - Output formatting policy
+
+  Scenario (happy-path): CLI execution succeeds
+    Given the CLI layer completes without error
+    When the process entry point runs
+    Then the process exits with status '0'
