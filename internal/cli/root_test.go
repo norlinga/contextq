@@ -7,7 +7,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/norlinga/contextq/internal/store"
 )
+
+func TestEveryExpectedErrorHasStableCode(t *testing.T) {
+	for _, err := range store.ExpectedErrors {
+		code := errorCode(err)
+		if code == "" || code == "error" {
+			t.Errorf("errorCode(%v) = %q, want stable non-default code", err, code)
+		}
+	}
+}
 
 func TestQueueAndItemCommands(t *testing.T) {
 	configPath := writeTestConfig(t)

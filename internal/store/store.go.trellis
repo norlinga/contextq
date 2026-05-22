@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-05-21
 @allow-many-consumes: "Storage boundary exports a backend-independent interface over the domain model types it returns and accepts."
 
 Feature: Storage Contract
@@ -11,7 +11,6 @@ Feature: Storage Contract
     - store.Store
     - store.QueueRef
     - store.CreateQueueInput
-    - store.ListQueuesFilter
     - store.ListItemsFilter
     - store.ExpectedErrors
 

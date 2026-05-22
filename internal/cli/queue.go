@@ -56,7 +56,7 @@ func newQueueListCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			queues, err := st.ListQueues(cmd.Context(), store.ListQueuesFilter{})
+			queues, err := st.ListQueues(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -87,7 +87,7 @@ func newQueueReadCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			q, err := st.GetQueue(cmd.Context(), store.QueueRef{Value: args[0]})
+			q, err := st.GetQueue(cmd.Context(), store.QueueRef(args[0]))
 			if err != nil {
 				return err
 			}
@@ -125,7 +125,7 @@ func newQueueDestroyCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := st.DestroyQueue(cmd.Context(), store.QueueRef{Value: args[0]}); err != nil {
+			if err := st.DestroyQueue(cmd.Context(), store.QueueRef(args[0])); err != nil {
 				return err
 			}
 			if opts.jsonOutput {

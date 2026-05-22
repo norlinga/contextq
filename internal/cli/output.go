@@ -52,7 +52,7 @@ func writeItem(w io.Writer, asJSON bool, item domain.Item) error {
 	return err
 }
 
-func writeJSON(w io.Writer, v interface{}) error {
+func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)

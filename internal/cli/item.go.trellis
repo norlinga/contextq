@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-05-21
 @allow-many-consumes: "Item command coordinator binds item subcommands to storage filters, queue references, item state parsing, and output helpers."
 
 Feature: Item CLI Commands

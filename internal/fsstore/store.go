@@ -1,3 +1,6 @@
+// Package fsstore is the v1 filesystem implementation of store.Store. It
+// keeps each queue in its own directory under root/queues/<id>/ with an
+// append-only events.jsonl journal protected by an OS-level flock.
 package fsstore
 
 import (
@@ -18,12 +21,34 @@ import (
 	"github.com/norlinga/contextq/internal/store"
 )
 
+// Store is a filesystem-backed implementation of store.Store.
 type Store struct {
 	root string
+	now  func() time.Time
 }
 
-func New(root string) *Store {
-	return &Store{root: root}
+// Option configures a Store at construction time.
+type Option func(*Store)
+
+// WithNow overrides the clock used to stamp queue and event timestamps. The
+// returned function MUST be safe to call from inside the per-queue critical
+// section.
+func WithNow(fn func() time.Time) Option {
+	return func(s *Store) { s.now = fn }
+}
+
+// New returns a Store rooted at root. Per-queue data lives under
+// root/queues/<id>/. The default clock is time.Now().UTC; tests may override
+// via WithNow.
+func New(root string, opts ...Option) *Store {
+	s := &Store{root: root}
+	for _, opt := range opts {
+		opt(s)
+	}
+	if s.now == nil {
+		s.now = func() time.Time { return time.Now().UTC() }
+	}
+	return s
 }
 
 func (s *Store) CreateQueue(ctx context.Context, input store.CreateQueueInput) (domain.Queue, error) {
@@ -34,7 +59,7 @@ func (s *Store) CreateQueue(ctx context.Context, input store.CreateQueueInput) (
 		return domain.Queue{}, fmt.Errorf("queue context is required")
 	}
 
-	now := time.Now().UTC()
+	now := s.now()
 	q := domain.Queue{
 		ID:        uuid.NewString(),
 		Name:      input.Name,
@@ -68,7 +93,7 @@ func (s *Store) CreateQueue(ctx context.Context, input store.CreateQueueInput) (
 	return q, nil
 }
 
-func (s *Store) ListQueues(ctx context.Context, _ store.ListQueuesFilter) ([]domain.Queue, error) {
+func (s *Store) ListQueues(ctx context.Context) ([]domain.Queue, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -105,10 +130,15 @@ func (s *Store) GetQueue(ctx context.Context, ref store.QueueRef) (domain.QueueD
 	if err := ctx.Err(); err != nil {
 		return domain.QueueDetails{}, err
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return domain.QueueDetails{}, err
 	}
+	unlock, err := rlockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	if err != nil {
+		return domain.QueueDetails{}, err
+	}
+	defer unlock()
 	events, err := readEvents(s.eventsPath(q.ID))
 	if err != nil {
 		return domain.QueueDetails{}, err
@@ -121,7 +151,7 @@ func (s *Store) DestroyQueue(ctx context.Context, ref store.QueueRef) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -141,7 +171,7 @@ func (s *Store) PushItem(ctx context.Context, ref store.QueueRef, key string) (d
 	if strings.TrimSpace(key) == "" {
 		return domain.Item{}, fmt.Errorf("item key is required")
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return domain.Item{}, err
 	}
@@ -163,7 +193,7 @@ func (s *Store) PushItem(ctx context.Context, ref store.QueueRef, key string) (d
 		}
 	}
 
-	now := time.Now().UTC()
+	now := s.now()
 	item := domain.Item{
 		ID:        uuid.NewString(),
 		QueueID:   q.ID,
@@ -186,7 +216,7 @@ func (s *Store) PopItem(ctx context.Context, ref store.QueueRef) (domain.Item, e
 	if err := ctx.Err(); err != nil {
 		return domain.Item{}, err
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return domain.Item{}, err
 	}
@@ -210,7 +240,7 @@ func (s *Store) PopItem(ctx context.Context, ref store.QueueRef) (domain.Item, e
 		if item.State != domain.ItemStateAvailable {
 			continue
 		}
-		now := time.Now().UTC()
+		now := s.now()
 		event := itemEvent(q.ID, item.ID, item.Key, domain.EventTypeItemClaimed, domain.ItemStateClaimed, now)
 		if err := appendEvent(s.eventsPath(q.ID), event); err != nil {
 			return domain.Item{}, err
@@ -229,10 +259,15 @@ func (s *Store) ListItems(ctx context.Context, ref store.QueueRef, filter store.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := rlockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	events, err := readEvents(s.eventsPath(q.ID))
 	if err != nil {
 		return nil, err
@@ -262,11 +297,11 @@ func (s *Store) GetItem(ctx context.Context, ref store.QueueRef, key string) (do
 	if err := ctx.Err(); err != nil {
 		return domain.ItemDetails{}, err
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return domain.ItemDetails{}, err
 	}
-	events, err := s.GetItemHistory(ctx, store.QueueRef{Value: q.ID}, key)
+	events, err := s.GetItemHistory(ctx, store.QueueRef(q.ID), key)
 	if err != nil {
 		return domain.ItemDetails{}, err
 	}
@@ -291,7 +326,7 @@ func (s *Store) UpdateItemState(ctx context.Context, ref store.QueueRef, key str
 	if !nextState.Valid() {
 		return domain.Item{}, store.ErrInvalidStateTransition
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return domain.Item{}, err
 	}
@@ -315,7 +350,7 @@ func (s *Store) UpdateItemState(ctx context.Context, ref store.QueueRef, key str
 		return domain.Item{}, store.ErrInvalidStateTransition
 	}
 
-	now := time.Now().UTC()
+	now := s.now()
 	event := itemEvent(q.ID, active.ID, key, eventTypeForState(nextState), nextState, now)
 	if err := appendEvent(s.eventsPath(q.ID), event); err != nil {
 		return domain.Item{}, err
@@ -332,10 +367,15 @@ func (s *Store) GetItemHistory(ctx context.Context, ref store.QueueRef, key stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	q, err := s.resolveQueue(ref)
+	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := rlockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	events, err := readEvents(s.eventsPath(q.ID))
 	if err != nil {
 		return nil, err
@@ -349,23 +389,23 @@ func (s *Store) GetItemHistory(ctx context.Context, ref store.QueueRef, key stri
 	return out, nil
 }
 
-func (s *Store) resolveQueue(ref store.QueueRef) (domain.Queue, error) {
-	if ref.Value == "" {
+func (s *Store) resolveQueue(ctx context.Context, ref store.QueueRef) (domain.Queue, error) {
+	if string(ref) == "" {
 		return domain.Queue{}, store.ErrQueueNotFound
 	}
-	if q, err := readQueue(s.queuePath(ref.Value)); err == nil {
+	if q, err := readQueue(s.queuePath(string(ref))); err == nil {
 		return q, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return domain.Queue{}, err
 	}
 
-	queues, err := s.ListQueues(context.Background(), store.ListQueuesFilter{})
+	queues, err := s.ListQueues(ctx)
 	if err != nil {
 		return domain.Queue{}, err
 	}
 	var matches []domain.Queue
 	for _, q := range queues {
-		if q.Name == ref.Value {
+		if q.Name == string(ref) {
 			matches = append(matches, q)
 		}
 	}
@@ -410,6 +450,20 @@ func lockFile(path string) (func(), error) {
 	}, nil
 }
 
+func rlockFile(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	l := flock.New(path)
+	if err := l.RLock(); err != nil {
+		return nil, err
+	}
+	return func() {
+		_ = l.Unlock()
+		_ = l.Close()
+	}, nil
+}
+
 func readQueue(path string) (domain.Queue, error) {
 	var q domain.Queue
 	data, err := os.ReadFile(path)
@@ -422,8 +476,9 @@ func readQueue(path string) (domain.Queue, error) {
 	return q, nil
 }
 
-func writeJSONFile(path string, v interface{}) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+func writeJSONFile(path string, v any) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(v, "", "  ")
@@ -432,16 +487,39 @@ func writeJSONFile(path string, v interface{}) error {
 	}
 	data = append(data, '\n')
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 func appendEvent(path string, event domain.ItemEvent) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	createdFile := false
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		createdFile = true
+	} else if err != nil {
+		return err
+	}
+
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -455,6 +533,24 @@ func appendEvent(path string, event domain.ItemEvent) error {
 	if _, err := f.Write(append(data, '\n')); err != nil {
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if createdFile {
+		return syncDir(dir)
+	}
+	return nil
+}
+
+// syncDir fsyncs a directory so file creations and renames within it survive
+// a host crash. Linux requires this — fsyncing a renamed file alone does not
+// flush the parent directory's updated entry.
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	return f.Sync()
 }
 
@@ -496,7 +592,7 @@ func itemEvent(queueID, itemID, key string, typ domain.EventType, state domain.I
 		Key:       key,
 		State:     state,
 		CreatedAt: t,
-		Metadata: map[string]interface{}{
+		Metadata: map[string]any{
 			"state": string(state),
 		},
 	}

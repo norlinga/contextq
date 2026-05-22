@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-05-21
 @allow-many-consumes: "Filesystem backend adapter binds the storage contract, domain model, and transition rules into one persistence implementation."
 
 Feature: Filesystem Journal Store
@@ -9,13 +9,14 @@ Feature: Filesystem Journal Store
 
   Provides:
     - fsstore.Store
-    - fsstore.New(root) -> *Store
+    - fsstore.New(root, opts...) -> *Store
+    - fsstore.Option
+    - fsstore.WithNow(fn) -> Option
 
   Consumes:
     - store.Store
     - store.QueueRef
     - store.CreateQueueInput
-    - store.ListQueuesFilter
     - store.ListItemsFilter
     - domain.Queue
     - domain.QueueDetails
@@ -31,6 +32,10 @@ Feature: Filesystem Journal Store
     - Duplicate pushes MUST be rejected while the same key has an 'AVAILABLE' lifecycle in the same queue
     - Pop MUST atomically claim the oldest 'AVAILABLE' lifecycle by enqueue order
     - Concurrent mutation attempts MUST NOT create duplicate available lifecycles or duplicate claims
+    - Timestamps used for event ordering MUST be sampled inside the locked critical section
+    - Read operations on a queue's event journal MUST acquire a shared lock so they cannot observe a partially-flushed event line
+    - Atomic file writes MUST fsync the temp file before rename and fsync the parent directory after rename so durability survives a host crash
+    - Event journal appends that create a new file MUST fsync the parent directory so the file entry survives a host crash
 
   OutOfScope:
     - SQLite persistence

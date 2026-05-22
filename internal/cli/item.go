@@ -34,7 +34,7 @@ func newItemPushCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			item, err := st.PushItem(cmd.Context(), store.QueueRef{Value: args[0]}, args[1])
+			item, err := st.PushItem(cmd.Context(), store.QueueRef(args[0]), args[1])
 			if err != nil {
 				return err
 			}
@@ -53,7 +53,7 @@ func newItemPopCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			item, err := st.PopItem(cmd.Context(), store.QueueRef{Value: args[0]})
+			item, err := st.PopItem(cmd.Context(), store.QueueRef(args[0]))
 			if err != nil {
 				return err
 			}
@@ -79,7 +79,7 @@ func newItemListCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			items, err := st.ListItems(cmd.Context(), store.QueueRef{Value: args[0]}, store.ListItemsFilter{State: state, Key: key, Limit: limit})
+			items, err := st.ListItems(cmd.Context(), store.QueueRef(args[0]), store.ListItemsFilter{State: state, Key: key, Limit: limit})
 			if err != nil {
 				return err
 			}
@@ -110,7 +110,7 @@ func newItemReadCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			details, err := st.GetItem(cmd.Context(), store.QueueRef{Value: args[0]}, args[1])
+			details, err := st.GetItem(cmd.Context(), store.QueueRef(args[0]), args[1])
 			if err != nil {
 				return err
 			}
@@ -136,7 +136,7 @@ func newItemUpdateCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			item, err := st.UpdateItemState(cmd.Context(), store.QueueRef{Value: args[0]}, args[1], state)
+			item, err := st.UpdateItemState(cmd.Context(), store.QueueRef(args[0]), args[1], state)
 			if err != nil {
 				return err
 			}
@@ -155,7 +155,7 @@ func newItemHistoryCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			events, err := st.GetItemHistory(cmd.Context(), store.QueueRef{Value: args[0]}, args[1])
+			events, err := st.GetItemHistory(cmd.Context(), store.QueueRef(args[0]), args[1])
 			if err != nil {
 				return err
 			}

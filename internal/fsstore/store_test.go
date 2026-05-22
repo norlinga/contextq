@@ -4,12 +4,42 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/norlinga/contextq/internal/domain"
 	"github.com/norlinga/contextq/internal/store"
 )
+
+func TestInjectedClockIsUsedForTimestamps(t *testing.T) {
+	fixed := time.Date(2026, 5, 21, 12, 0, 0, 0, time.UTC)
+	s := New(t.TempDir(), WithNow(func() time.Time { return fixed }))
+	q, err := s.CreateQueue(context.Background(), store.CreateQueueInput{Context: "work"})
+	if err != nil {
+		t.Fatalf("CreateQueue() error = %v", err)
+	}
+	if !q.CreatedAt.Equal(fixed) {
+		t.Fatalf("CreatedAt = %v, want %v", q.CreatedAt, fixed)
+	}
+	if !q.UpdatedAt.Equal(fixed) {
+		t.Fatalf("UpdatedAt = %v, want %v", q.UpdatedAt, fixed)
+	}
+
+	later := fixed.Add(2 * time.Hour)
+	*timeForTest(s) = func() time.Time { return later }
+	item, err := s.PushItem(context.Background(), store.QueueRef(q.ID), "k")
+	if err != nil {
+		t.Fatalf("PushItem() error = %v", err)
+	}
+	if !item.CreatedAt.Equal(later) {
+		t.Fatalf("item CreatedAt = %v, want %v", item.CreatedAt, later)
+	}
+}
+
+func timeForTest(s *Store) *func() time.Time { return &s.now }
 
 func TestPushPopAndCompleteItem(t *testing.T) {
 	ctx := context.Background()
@@ -19,11 +49,11 @@ func TestPushPopAndCompleteItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); err != nil {
 		t.Fatalf("PushItem() error = %v", err)
 	}
 
-	popped, err := s.PopItem(ctx, store.QueueRef{Value: "work"})
+	popped, err := s.PopItem(ctx, store.QueueRef("work"))
 	if err != nil {
 		t.Fatalf("PopItem() error = %v", err)
 	}
@@ -31,7 +61,7 @@ func TestPushPopAndCompleteItem(t *testing.T) {
 		t.Fatalf("PopItem() = (%q, %q), want key pkg/foo.go state CLAIMED", popped.Key, popped.State)
 	}
 
-	done, err := s.UpdateItemState(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go", domain.ItemStateDone)
+	done, err := s.UpdateItemState(ctx, store.QueueRef(q.ID), "pkg/foo.go", domain.ItemStateDone)
 	if err != nil {
 		t.Fatalf("UpdateItemState() error = %v", err)
 	}
@@ -48,20 +78,20 @@ func TestDuplicateAvailableKeyRejectedUntilTerminal(t *testing.T) {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
 
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); err != nil {
 		t.Fatalf("PushItem() error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); !errors.Is(err, store.ErrDuplicateAvailableKey) {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); !errors.Is(err, store.ErrDuplicateAvailableKey) {
 		t.Fatalf("duplicate PushItem() error = %v, want ErrDuplicateAvailableKey", err)
 	}
 
-	if _, err := s.PopItem(ctx, store.QueueRef{Value: q.ID}); err != nil {
+	if _, err := s.PopItem(ctx, store.QueueRef(q.ID)); err != nil {
 		t.Fatalf("PopItem() error = %v", err)
 	}
-	if _, err := s.UpdateItemState(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go", domain.ItemStateFailed); err != nil {
+	if _, err := s.UpdateItemState(ctx, store.QueueRef(q.ID), "pkg/foo.go", domain.ItemStateFailed); err != nil {
 		t.Fatalf("UpdateItemState() error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); err != nil {
 		t.Fatalf("re-enqueue PushItem() error = %v", err)
 	}
 }
@@ -74,13 +104,13 @@ func TestPopUsesFIFOOrder(t *testing.T) {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
 
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "first"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "first"); err != nil {
 		t.Fatalf("PushItem(first) error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "second"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "second"); err != nil {
 		t.Fatalf("PushItem(second) error = %v", err)
 	}
-	popped, err := s.PopItem(ctx, store.QueueRef{Value: q.ID})
+	popped, err := s.PopItem(ctx, store.QueueRef(q.ID))
 	if err != nil {
 		t.Fatalf("PopItem() error = %v", err)
 	}
@@ -97,15 +127,15 @@ func TestStoreReloadsJournalState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); err != nil {
 		t.Fatalf("PushItem() error = %v", err)
 	}
-	if _, err := s.PopItem(ctx, store.QueueRef{Value: q.ID}); err != nil {
+	if _, err := s.PopItem(ctx, store.QueueRef(q.ID)); err != nil {
 		t.Fatalf("PopItem() error = %v", err)
 	}
 
 	reloaded := New(root)
-	details, err := reloaded.GetQueue(ctx, store.QueueRef{Value: "reload"})
+	details, err := reloaded.GetQueue(ctx, store.QueueRef("reload"))
 	if err != nil {
 		t.Fatalf("GetQueue() after reload error = %v", err)
 	}
@@ -113,7 +143,7 @@ func TestStoreReloadsJournalState(t *testing.T) {
 		t.Fatalf("summary after reload = %+v, want total=1 claimed=1", details.Summary)
 	}
 
-	item, err := reloaded.GetItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go")
+	item, err := reloaded.GetItem(ctx, store.QueueRef(q.ID), "pkg/foo.go")
 	if err != nil {
 		t.Fatalf("GetItem() after reload error = %v", err)
 	}
@@ -131,7 +161,7 @@ func TestAmbiguousQueueNameRejected(t *testing.T) {
 		}
 	}
 
-	if _, err := s.GetQueue(ctx, store.QueueRef{Value: "duplicate"}); !errors.Is(err, store.ErrQueueNameAmbiguous) {
+	if _, err := s.GetQueue(ctx, store.QueueRef("duplicate")); !errors.Is(err, store.ErrQueueNameAmbiguous) {
 		t.Fatalf("GetQueue(duplicate) error = %v, want ErrQueueNameAmbiguous", err)
 	}
 }
@@ -143,20 +173,20 @@ func TestInvalidTransitionsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); err != nil {
 		t.Fatalf("PushItem() error = %v", err)
 	}
 
-	if _, err := s.UpdateItemState(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go", domain.ItemStateDone); !errors.Is(err, store.ErrInvalidStateTransition) {
+	if _, err := s.UpdateItemState(ctx, store.QueueRef(q.ID), "pkg/foo.go", domain.ItemStateDone); !errors.Is(err, store.ErrInvalidStateTransition) {
 		t.Fatalf("AVAILABLE -> DONE error = %v, want ErrInvalidStateTransition", err)
 	}
-	if _, err := s.PopItem(ctx, store.QueueRef{Value: q.ID}); err != nil {
+	if _, err := s.PopItem(ctx, store.QueueRef(q.ID)); err != nil {
 		t.Fatalf("PopItem() error = %v", err)
 	}
-	if _, err := s.UpdateItemState(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go", domain.ItemStateCanceled); err != nil {
+	if _, err := s.UpdateItemState(ctx, store.QueueRef(q.ID), "pkg/foo.go", domain.ItemStateCanceled); err != nil {
 		t.Fatalf("CLAIMED -> CANCELED error = %v", err)
 	}
-	if _, err := s.UpdateItemState(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go", domain.ItemStateDone); !errors.Is(err, store.ErrNoActiveLifecycle) {
+	if _, err := s.UpdateItemState(ctx, store.QueueRef(q.ID), "pkg/foo.go", domain.ItemStateDone); !errors.Is(err, store.ErrNoActiveLifecycle) {
 		t.Fatalf("terminal update error = %v, want ErrNoActiveLifecycle", err)
 	}
 }
@@ -168,22 +198,22 @@ func TestHistoryIncludesAllLifecyclesForKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
-	if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go"); err != nil {
+	if _, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go"); err != nil {
 		t.Fatalf("PushItem(first) error = %v", err)
 	}
-	first, err := s.PopItem(ctx, store.QueueRef{Value: q.ID})
+	first, err := s.PopItem(ctx, store.QueueRef(q.ID))
 	if err != nil {
 		t.Fatalf("PopItem(first) error = %v", err)
 	}
-	if _, err := s.UpdateItemState(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go", domain.ItemStateFailed); err != nil {
+	if _, err := s.UpdateItemState(ctx, store.QueueRef(q.ID), "pkg/foo.go", domain.ItemStateFailed); err != nil {
 		t.Fatalf("UpdateItemState(first) error = %v", err)
 	}
-	second, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go")
+	second, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go")
 	if err != nil {
 		t.Fatalf("PushItem(second) error = %v", err)
 	}
 
-	history, err := s.GetItemHistory(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go")
+	history, err := s.GetItemHistory(ctx, store.QueueRef(q.ID), "pkg/foo.go")
 	if err != nil {
 		t.Fatalf("GetItemHistory() error = %v", err)
 	}
@@ -193,12 +223,64 @@ func TestHistoryIncludesAllLifecyclesForKey(t *testing.T) {
 	if first.ID == second.ID {
 		t.Fatalf("re-enqueue reused item id %q", first.ID)
 	}
-	details, err := s.GetItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go")
+	details, err := s.GetItem(ctx, store.QueueRef(q.ID), "pkg/foo.go")
 	if err != nil {
 		t.Fatalf("GetItem() error = %v", err)
 	}
 	if details.Current.ID != second.ID || details.Current.State != domain.ItemStateAvailable {
 		t.Fatalf("current lifecycle = (%q, %q), want second AVAILABLE", details.Current.ID, details.Current.State)
+	}
+}
+
+func TestResolveQueueByNamePropagatesCanceledContext(t *testing.T) {
+	s := New(t.TempDir())
+	if _, err := s.CreateQueue(context.Background(), store.CreateQueueInput{Context: "work", Name: "named"}); err != nil {
+		t.Fatalf("CreateQueue() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.resolveQueue(ctx, store.QueueRef("named")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("resolveQueue(canceled, named) error = %v, want context.Canceled", err)
+	}
+}
+
+func TestReadBlocksWhileExclusiveLockHeld(t *testing.T) {
+	s := New(t.TempDir())
+	q, err := s.CreateQueue(context.Background(), store.CreateQueueInput{Context: "work"})
+	if err != nil {
+		t.Fatalf("CreateQueue() error = %v", err)
+	}
+
+	lockPath := filepath.Join(s.queueDir(q.ID), "lock")
+	holder := flock.New(lockPath)
+	if err := holder.Lock(); err != nil {
+		t.Fatalf("acquire exclusive lock: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ListItems(context.Background(), store.QueueRef(q.ID), store.ListItemsFilter{})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("ListItems returned (err=%v) while exclusive lock held; reader is not honoring the lock", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := holder.Unlock(); err != nil {
+		t.Fatalf("release exclusive lock: %v", err)
+	}
+	_ = holder.Close()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ListItems error after lock released: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListItems did not unblock within 2s after exclusive lock released")
 	}
 }
 
@@ -209,10 +291,10 @@ func TestDestroyQueueRemovesData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
-	if err := s.DestroyQueue(ctx, store.QueueRef{Value: q.ID}); err != nil {
+	if err := s.DestroyQueue(ctx, store.QueueRef(q.ID)); err != nil {
 		t.Fatalf("DestroyQueue() error = %v", err)
 	}
-	if _, err := s.GetQueue(ctx, store.QueueRef{Value: q.ID}); !errors.Is(err, store.ErrQueueNotFound) {
+	if _, err := s.GetQueue(ctx, store.QueueRef(q.ID)); !errors.Is(err, store.ErrQueueNotFound) {
 		t.Fatalf("GetQueue() after destroy error = %v, want ErrQueueNotFound", err)
 	}
 }
@@ -232,7 +314,7 @@ func TestConcurrentDuplicatePushAllowsOnlyOneAvailableLifecycle(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, "pkg/foo.go")
+			_, err := s.PushItem(ctx, store.QueueRef(q.ID), "pkg/foo.go")
 			errs <- err
 		}()
 	}
@@ -254,7 +336,7 @@ func TestConcurrentDuplicatePushAllowsOnlyOneAvailableLifecycle(t *testing.T) {
 	if successes != 1 || duplicates != workers-1 {
 		t.Fatalf("successes=%d duplicates=%d, want 1 and %d", successes, duplicates, workers-1)
 	}
-	items, err := s.ListItems(ctx, store.QueueRef{Value: q.ID}, store.ListItemsFilter{})
+	items, err := s.ListItems(ctx, store.QueueRef(q.ID), store.ListItemsFilter{})
 	if err != nil {
 		t.Fatalf("ListItems() error = %v", err)
 	}
@@ -273,7 +355,7 @@ func TestConcurrentPopClaimsEachItemOnce(t *testing.T) {
 
 	const workers = 12
 	for i := 0; i < workers; i++ {
-		if _, err := s.PushItem(ctx, store.QueueRef{Value: q.ID}, fmt.Sprintf("key-%02d", i)); err != nil {
+		if _, err := s.PushItem(ctx, store.QueueRef(q.ID), fmt.Sprintf("key-%02d", i)); err != nil {
 			t.Fatalf("PushItem(%d) error = %v", i, err)
 		}
 	}
@@ -285,7 +367,7 @@ func TestConcurrentPopClaimsEachItemOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			item, err := s.PopItem(ctx, store.QueueRef{Value: q.ID})
+			item, err := s.PopItem(ctx, store.QueueRef(q.ID))
 			if err != nil {
 				errs <- err
 				return
@@ -313,7 +395,7 @@ func TestConcurrentPopClaimsEachItemOnce(t *testing.T) {
 	if len(claimed) != workers {
 		t.Fatalf("claimed count = %d, want %d", len(claimed), workers)
 	}
-	details, err := s.GetQueue(ctx, store.QueueRef{Value: q.ID})
+	details, err := s.GetQueue(ctx, store.QueueRef(q.ID))
 	if err != nil {
 		t.Fatalf("GetQueue() error = %v", err)
 	}

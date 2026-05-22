@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-05-21
 @allow-many-consumes: "Queue command group coordinates queue subcommands, storage input types, references, and output helpers."
 
 Feature: Queue CLI Commands
@@ -15,7 +15,6 @@ Feature: Queue CLI Commands
     - store.Store
     - store.QueueRef
     - store.CreateQueueInput
-    - store.ListQueuesFilter
     - store.ExpectedErrors
     - cli.writeJSON
 
