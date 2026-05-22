@@ -1,6 +1,8 @@
 # contextq
 
-`contextq` is a local CLI for lightweight agent coordination. It provides named queues with required agent-facing context, FIFO work distribution over string keys, and durable event history using an inspectable local filesystem backend.
+**`contextq` is an agent-native local job queue exposed as a CLI, backed by a per-queue append-only event journal — the minimal viable coordination primitive for multiple AI agents sharing work on the same body of code.**
+
+It provides named queues with required agent-facing context, FIFO work distribution over string keys, and durable event history using an inspectable local filesystem backend.
 
 The v1 behavior is specified in [docs/v1-spec.md](docs/v1-spec.md). This repository is Trellis-aware: source files have `.trellis` sidecars that define their contracts.
 
@@ -19,7 +21,7 @@ Implemented:
 
 Deferred beyond v1:
 
-- SQLite backend
+- Different storage backends
 - Advanced `item_id` operations
 - Remote or daemon mode
 
@@ -54,27 +56,27 @@ go run ./cmd/contextq --help
 Create a queue:
 
 ```sh
-go run ./cmd/contextq queue create "Work on files with care" --name work
+contextq queue create "Work on files with care" --name work
 ```
 
 Push and claim work:
 
 ```sh
-go run ./cmd/contextq item push work pkg/foo.go
-go run ./cmd/contextq item pop work
+contextq item pop work
+contextq item push work pkg/foo.go
 ```
 
 Complete or fail the claimed key:
 
 ```sh
-go run ./cmd/contextq item update work pkg/foo.go DONE
-go run ./cmd/contextq item history work pkg/foo.go
+contextq item update work pkg/foo.go DONE
+contextq item history work pkg/foo.go
 ```
 
 Use JSON output:
 
 ```sh
-go run ./cmd/contextq --json queue read work
+contextq --json queue read work
 ```
 
 JSON errors include both `code` and `error`:
@@ -97,13 +99,13 @@ Use a config file:
 Then run:
 
 ```sh
-go run ./cmd/contextq --config contextq.config queue list
+contextq --config contextq.config queue list
 ```
 
 Override the filesystem storage root directly:
 
 ```sh
-go run ./cmd/contextq --root .contextq-data queue list
+contextq --root .contextq-data queue list
 ```
 
 ## Repository Layout
