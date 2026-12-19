@@ -1,224 +1,120 @@
-# contextq
+# ContextQ
 
-**`contextq` is an agent-native local job queue for multiple agents working in one project. The CLI and local MCP server share the same append-only event journal.**
+ContextQ gives coding agents on one machine a shared list of work. Each worker claims the next available task, does the work, and records the result. You can check progress from a terminal, even after an agent session ends.
 
-It provides named queues with required agent-facing context, FIFO work distribution over string keys, and durable event history using an inspectable local filesystem backend.
+**New MCP server and plugin** — [Claude Code and Codex](#install-the-plugin) can now create queues, claim tasks, and report results directly. The plugin includes three skills for managing queues, doing the work, and coordinating workers. [Other clients](docs/mcp.md#connect-an-mcp-client) can connect through the Model Context Protocol (MCP).
 
-The v1 behavior is specified in [docs/v1-spec.md](docs/v1-spec.md). This repository is Trellis-aware: source files have `.trellis` sidecars that define their contracts.
+## When to use ContextQ
 
-`contextq` is especially suited to agentic workflows. CLI-only agents can reference the [contextq agent skill](AGENT_SKILL.md) so they know how to create and read queues, claim work safely, update item state, and coordinate with other agents.
+You have 44 files that need tests and four agents. If you assign 11 files to each agent, one worker may get most of the difficult files.
 
-## Use with a coding agent
+Put all 44 paths in one queue and write the test requirements once. Each agent takes the next file as soon as it finishes the last one. Two agents that ask at the same time get different items. You can see which files failed and retry just those files.
 
-Build from this checkout with Go 1.25 or newer. Install in a directory on your agent’s PATH.
+Use ContextQ for independent tasks on one machine. Your coding tool starts the agents. ContextQ reserves items, but it does not lock files. If two tasks change the same code, run them in order.
+
+## Install ContextQ
+
+Use a Unix shell with Go 1.25 or later and Make. Open the top directory of the [ContextQ source code](https://github.com/norlinga/contextq) that contains the Makefile and the `plugins/` directory. If you have an older CLI, rebuild it to get MCP support.
 
 ```sh
 make install
+export PATH="$HOME/.local/bin:$PATH"
 contextq mcp --help
 ```
 
-Install the plugin from the repository root for your preferred host.
+You should see help for the MCP server. The command above sets `PATH` for the current shell. Make sure your coding tool can also find `contextq` when it starts.
 
-**Claude Code**
+[Install the plugin](#install-the-plugin) for Claude Code or Codex, [connect another MCP client](docs/mcp.md#connect-an-mcp-client), or [use the terminal alone](#try-the-cli-without-an-agent).
+
+## Install the plugin
+
+Run the commands for your coding tool from the **ContextQ checkout**. Keep this directory in place. The local plugin catalog points to it. The plugin uses the executable you installed above.
+
+### Claude Code
 
 ```sh
 claude plugin marketplace add "$PWD"
 claude plugin install contextq@contextq-local
+claude plugin details contextq@contextq-local
 ```
 
-**Codex**
+### Codex
 
 ```sh
 codex plugin marketplace add "$PWD"
 codex plugin add contextq@contextq-local
+codex plugin list
 ```
 
-Start a new session in the target project. Try asking the agent to “Use ContextQ to list the queues in this project and summarize outstanding claims.” The plugin includes queue management, worker and orchestration skills. Other MCP clients can launch `contextq mcp` directly.
+Look for `contextq@contextq-local`. Start a new session for the plugin to take effect. Your coding tool controls project trust, tool permissions, and whether it can start other agents.
 
-See [local MCP setup and tool reference](docs/mcp.md) for project selection, recovery, and verification.
+## Try the plugin on two files
 
-## Status
-
-Implemented:
-
-- Local stdio MCP server with 11 typed tools and Claude Code and Codex plugins
-- Batch enqueue, worker labels, replay of successful pop requests, exact updates and outcome notes
-- Queue commands: `list`, `create`, `read`, `destroy -f`
-- Item commands: `push`, `pop`, `list`, `read`, `update`, `history`
-- Default filesystem storage under `./contextq/`
-- Configurable filesystem storage through `--root`, `--config`, `contextq.config`, upward directory search, then defaults
-- Human-readable output by default and `--json` for data and errors
-- Stable JSON error codes for expected failures
-
-Deferred beyond v1:
-
-- Different storage backends
-- Automatic claim expiry and renewal
-- Remote or daemon mode
-
-## Install
-
-Build the CLI:
+Run this example in a temporary directory so you can see what changes before you use ContextQ in a project.
 
 ```sh
-make build
+demo=$(mktemp -d) && cd "$demo" || exit 1
+printf '%s\n' '{"root":".contextq-data"}' > contextq.config
+printf '%s\n' 'red green blue' > colors.txt
+printf '%s\n' 'cat dog' > animals.txt
+contextq queue create "Count the words in the claimed file. Record the count in the outcome note. Leave the file unchanged." --name counts
+contextq item push counts colors.txt
+contextq item push counts animals.txt
+contextq queue read counts
 ```
 
-Install to `~/.local/bin`:
+The queue should show `available: 2`. Start Claude Code or Codex **in this temporary directory** with `claude` or `codex`. Give it this request.
+
+> Use the ContextQ plugin to process the counts queue. Read the instructions, claim one file at a time, and record each result. Show me the counts when you finish.
+
+After the session, check the results in the same directory.
 
 ```sh
-make install
+contextq queue read counts
+contextq --json item list counts
 ```
 
-Install to a custom directory:
+Expect `done: 2`, `available: 0`, and `claimed: 0`. Look for a `note` on each item. The count should be 3 for `colors.txt` and 2 for `animals.txt`. If the agent cannot see the queue, [check its working directory](docs/mcp.md#troubleshooting).
+
+## Try the CLI without an agent
+
+This example runs in a separate temporary directory. It simulates two workers asking for work before either finishes. Each line from `pop` shows the item ID, state, and key. A **key** is the name you give a task, such as a file path.
 
 ```sh
-make install BINDIR=/usr/local/bin
+(
+  demo=$(mktemp -d) && cd "$demo" || exit 1
+  printf '%s\n' '{"root":".contextq-data"}' > contextq.config
+  contextq queue create "Check that each file has a title." --name titles
+  contextq item push titles intro.md
+  contextq item push titles setup.md
+  contextq item pop titles --worker alice
+  contextq item pop titles --worker bob
+  contextq queue read titles
+)
 ```
 
-Or run directly from source:
+Alice gets `intro.md`. Bob gets `setup.md`. The queue shows `available: 0` and `claimed: 2`. **An empty list of available tasks does not mean the work is complete.** Both workers still need to report a result. See the [CLI walkthrough](docs/cli.md) to complete a task and inspect its history.
 
-```sh
-go run ./cmd/contextq --help
-```
+## Use it in your project
 
-## Usage
-
-Create a queue:
-
-```sh
-contextq queue create "Work on files with care" --name work
-```
-
-Push and claim work:
-
-```sh
-contextq item push work pkg/foo.go
-contextq item pop work
-```
-
-Complete or fail the claimed key:
-
-```sh
-contextq item update work pkg/foo.go DONE
-contextq item history work pkg/foo.go
-```
-
-Use JSON output:
-
-```sh
-contextq --json queue read work
-```
-
-JSON errors include both `code` and `error`:
+Start in the project you want to work on. If it has a `contextq.config` file, check it first. Otherwise, create one in the project root so workers in subdirectories find the same queue.
 
 ```json
-{
-  "code": "queue_not_found",
-  "error": "queue not found"
-}
+{"root": ".contextq-data"}
 ```
 
-Use a config file:
+Add `.contextq-data/` to the project's `.gitignore`. Without a config or an explicit storage path, ContextQ uses `./contextq/` in the directory where it starts. The local server needs no database, account, or listening port.
 
-```json
-{
-  "root": ".contextq-data"
-}
-```
+For a project with documentation under `docs/`, try this request.
 
-Then run:
+> Use ContextQ to check the Markdown files in docs/ for broken relative links. Create a queue with one key per file. Use two workers. Have each worker record broken links in its note. Leave the files unchanged. Report any failed checks and any files still claimed.
 
-```sh
-contextq --config contextq.config queue list
-```
+## Guides
 
-Override the filesystem storage root directly:
+- [CLI walkthrough and recovery](docs/cli.md) covers status, retries, and interrupted workers.
+- [MCP and plugin guide](docs/mcp.md) covers the three skills, 11 tools, and client setup.
+- [Agent instructions](AGENT_SKILL.md) cover workers that use shell commands.
+- [Behavior specification](docs/v1-spec.md) defines the queue rules and storage format.
+- [Development guide](docs/development.md) covers builds, tests, and repository layout.
 
-```sh
-contextq --root .contextq-data queue list
-```
-
-## Repository Layout
-
-- `cmd/contextq/`: CLI entry point
-- `internal/cli/`: Cobra command wiring, config discovery, and output formatting
-- `internal/mcpserver/`: typed MCP tools bound to one store
-- `plugins/contextq/`: Claude Code and Codex manifests, MCP launch configuration and skills
-- `internal/domain/`: queue and item domain types
-- `internal/store/`: storage interface and shared storage errors
-- `internal/fsstore/`: local filesystem backend
-- `docs/v1-spec.md`: public v1 behavior specification
-
-## Development
-
-Run the full validation suite:
-
-```sh
-make check
-```
-
-Build the CLI:
-
-```sh
-make build
-```
-
-Install the CLI to `~/.local/bin`:
-
-```sh
-make install
-```
-
-Install to a custom directory:
-
-```sh
-make install BINDIR=/usr/local/bin
-```
-
-Run tests directly:
-
-```sh
-GOCACHE=/tmp/contextq-go-cache go test ./...
-```
-
-Run vet:
-
-```sh
-GOCACHE=/tmp/contextq-go-cache go vet ./...
-```
-
-Run Trellis lint:
-
-```sh
-make trellis-lint
-```
-
-When changing source files, read and update the paired `.trellis` sidecar first. Run `make check` before sending changes for review.
-
-## What Gets Tracked
-
-Tracked:
-
-- Go module files: `go.mod`, `go.sum`
-- Source, tests, and Trellis sidecars
-- `Makefile`
-- `README.md`
-- `LICENSE`
-- `AGENT_SKILL.md`
-- Public docs such as `docs/v1-spec.md`
-
-Not tracked:
-
-- Built binaries under `bin/`
-- Local runtime data such as `contextq/` or `.contextq-data/`
-- Personal agent instructions such as `AGENTS.md`, `CLAUDE.md`, and private files under `.agents/` (the plugin catalog is tracked)
-- Working notes such as `docs/trellis-observations.md`
-
-## Maintainer
-
-Maintained by [@norlinga](https://github.com/norlinga).
-
-## License
-
-MIT License. See [LICENSE](LICENSE).
+[Website](https://contextq.longship.dev) · [GitHub](https://github.com/norlinga/contextq) · [Maintainer](https://github.com/norlinga) · [MIT license](LICENSE)

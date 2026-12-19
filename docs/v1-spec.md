@@ -1,442 +1,129 @@
-# contextq v1 Specification
+# ContextQ v1 behavior
 
-## Purpose
+This reference describes the local filesystem implementation. For examples, see the [CLI walkthrough](cli.md) or the [MCP tool reference](mcp.md#tool-reference).
 
-`contextq` provides a local CLI and [stdio MCP server](mcp.md) for lightweight agent coordination.
+## Queues, keys and attempts
 
-It provides:
+A queue has a UUID, an optional name, required instructions (`context`), and creation and update times. The instructions stay the same for the life of the queue. Names can repeat. Use a UUID or an exact, unique name to select a queue.
 
-- named queues with required AI-facing context text
-- FIFO work distribution over string keys
-- durable event history for queue and item changes
-- a default local, inspectable storage model with no background service
+A **key** is a nonblank string such as a file path or issue number. ContextQ treats it as text. It does not interpret paths or check whether a file exists.
 
-The tool is optimized for:
-
-- multiple AI agents coordinating on the same body of work
-- human operators inspecting, creating, and repairing queues
-- simple local execution with predictable behavior
-
-The tool is not intended to be:
-
-- a distributed queue server
-- a replacement for Redis, Postgres, or SQS
-- a long-lived daemon
-
-## Design Goals
-
-- simple enough to use from shell scripts and agents
-- inspectable enough for humans to debug directly from disk
-- durable enough to recover current state from an event journal
-- conservative about concurrency, using local locking and atomic updates
-- extensible enough to add alternate backends later
-
-## Core Concepts
-
-### Queue
-
-A queue is a durable container for:
-
-- `id`: UUID
-- `name`: optional human-readable name
-- `context`: required text intended for agents
-- metadata such as creation and modification timestamps
-
-Queues are discoverable and listable.
-
-### Key
-
-A key is a string identifier for a unit of work within a queue.
-
-Key uniqueness is scoped per queue.
-
-A key may be re-enqueued multiple times over the lifetime of a queue. Each re-enqueue is a fresh FIFO entry at the back of the queue.
-
-### Item Lifecycle
-
-A queue key may have multiple lifecycles over time. To model that cleanly, `contextq` treats each enqueue as a distinct item instance.
-
-Recommended logical model:
-
-- `key`: the stable string value, such as a file path
-- `item_id`: a UUID identifying one lifecycle instance of that key in that queue
-
-Example:
-
-- queue `Q1`
-- key `pkg/foo/bar.go`
-- first enqueue creates item `I1`
-- later re-enqueue of the same key creates item `I2`
-
-`I1` and `I2` share the same key string, but they are separate FIFO entries and have separate histories.
+Each push creates a new **attempt** (item lifecycle) with its own UUID. The key identifies the task. The item ID identifies one attempt. For example, if a worker retries `intro.md`, the file keeps its key but gets a new item ID.
 
 ## States
 
-The v1 item state machine is intentionally small:
+| Current state | Operation | Next state |
+|---|---|---|
+| New attempt | Push | `AVAILABLE` |
+| `AVAILABLE` | Pop | `CLAIMED` |
+| `AVAILABLE` | Cancel | `CANCELED` |
+| `CLAIMED` | Report success | `DONE` |
+| `CLAIMED` | Report failure | `FAILED` |
+| `CLAIMED` | Cancel | `CANCELED` |
 
-- `AVAILABLE`: eligible to be claimed or popped
-- `CLAIMED`: taken by an agent or user for active work
-- `DONE`: completed successfully
-- `FAILED`: work attempted but unsuccessful
-- `CANCELED`: work intentionally invalidated or abandoned
+These are the only allowed changes. A final state (`DONE`, `FAILED` or `CANCELED`) ends that attempt. To retry, push the key again.
 
-### State Meaning
+## Queue semantics
 
-- `AVAILABLE` means the item is in the live queue.
-- `CLAIMED` means the item is no longer available for another consumer.
-- `DONE`, `FAILED`, and `CANCELED` are terminal for that item lifecycle.
+### Push
 
-### Valid Transitions
+ContextQ rejects a key if an `AVAILABLE` attempt for that key already exists in the queue. It permits a new push while an earlier attempt is `CLAIMED`. To avoid overlapping work, wait for all earlier attempts for that key to finish.
 
-Allowed transitions in v1:
+The MCP tool `item_push_many` accepts a nonempty array of distinct keys. The store checks the input and existing available items before it appends the batch. A validation failure adds no items. A crash or disk error can interrupt a write. Inspect the journal through the item tools before retrying.
 
-- `AVAILABLE -> CLAIMED`
-- `AVAILABLE -> CANCELED`
-- `CLAIMED -> DONE`
-- `CLAIMED -> FAILED`
-- `CLAIMED -> CANCELED`
+### Pop
 
-Disallowed transitions in v1:
+The store claims the first available item in journal order. This preserves first-in, first-out (FIFO) order even when timestamps match. A retry goes to the back of the queue. The store selects the item and records the claim under one exclusive lock. A read or list operation never reserves an item.
 
-- terminal state to any other state
-- `DONE -> AVAILABLE`
-- `FAILED -> AVAILABLE`
-- `CANCELED -> AVAILABLE`
-- `AVAILABLE -> DONE`
-- `AVAILABLE -> FAILED`
+A successful pop can record a worker label and a request ID. Within a queue, repeating a nonempty request ID with the same worker label returns the original claim while it is active. If that claim has ended, the request fails with `no_active_lifecycle`. An empty pop does not reserve a request ID. The worker label defaults to an empty string.
 
-To retry work for a key, the caller should push the key again, creating a new item lifecycle in `AVAILABLE`.
+Claims stay active until someone reports an outcome. Closing a session does not release a claim.
 
-## Queue Semantics
+### Update
 
-### FIFO
+MCP requires both the key and item ID. The CLI accepts `--item-id`. If supplied, the ID must belong to an active attempt for that key in the selected queue. The store checks the ID and state under the queue lock. It never substitutes a newer ID.
 
-FIFO order is determined by enqueue order of item lifecycles, not by first appearance of a key value.
+Without `--item-id` the CLI selects the most recent active attempt for that key. Use the explicit ID for concurrent work. A worker label provides information only. It does not restrict updates.
 
-Re-enqueueing an old key creates a new item at the back of the queue.
+### Read and list
 
-### Duplicate Push Rules
-
-When pushing a key into a queue:
-
-- reject the push if there is already an `AVAILABLE` item for that same key in the same queue
-- allow the push if the latest item for that key is not `AVAILABLE`
-
-This preserves the rule that the same key cannot be concurrently available multiple times, while still allowing retries and later rework.
-
-### Pop Semantics
-
-`pop` is a convenience operation with queue semantics:
-
-1. find the oldest `AVAILABLE` item in the queue
-2. atomically transition it to `CLAIMED`
-3. return the claimed item
-
-This must happen in one storage transaction or one locked critical section. Journal insertion order defines FIFO, including simultaneous timestamps in a batch. A successful claim can carry optional worker and request identifiers for safe retries as described in the [MCP reference](mcp.md).
-
-### Update Semantics
-
-`update` changes the current state of a specific item or key lifecycle by appending a new event.
-
-Because a key may have multiple lifecycles, the implementation should define one of the following clearly:
-
-- `update <queue> <item-id> <STATE>` updates a specific lifecycle directly
-- `update <queue> <key> <STATE>` updates the most recent active lifecycle for that key
-
-The CLI uses the key form by default. Adding `--item-id <id>` requires that exact lifecycle to be active for the key. MCP requires both key and ID. Both paths resolve the lifecycle under the queue lock.
+- Queue totals count all attempts, including retries. The five state counts add up to `total_items`.
+- The item list shows attempts in enqueue order. The store applies the state and key filters before the limit.
+- An item read returns the most recent attempt for a key, even if an older attempt is still active. JSON also includes all attempts and their events.
+- History returns all events for the key in journal order. A key with no history returns an empty list.
 
 ## CLI
 
-The v1 command surface should be explicit and scriptable.
+Use `contextq <command> --help` to inspect flags. Brackets indicate optional arguments.
 
-### Queue Commands
-
-```bash
+```text
 contextq queue list
-contextq queue create "<context>" --name "My Queue"
+contextq queue create <context> [--name <name>]
 contextq queue read <queue>
 contextq queue destroy <queue> -f
-```
 
-Behavior:
-
-- `queue list`: lists queues, sorted by most recently modified first
-- `queue create`: creates a queue and returns its UUID
-- `queue read`: shows queue metadata, context, item counts, and modification info
-- `queue destroy`: removes a queue and its local data; requires `-f` and must not prompt interactively
-
-Accepted queue references:
-
-- queue UUID
-- exact queue name, if unique
-
-If a queue name is ambiguous, the command must fail and require UUID.
-
-### Item Commands
-
-```bash
 contextq item push <queue> <key>
-contextq item pop <queue>
-contextq item list <queue> [--state <STATE>] [--key <KEY>] [--limit <N>]
+contextq item pop <queue> [--worker <label>] [--request-id <id>]
+contextq item list <queue> [--state <state>] [--key <key>] [--limit <n>]
 contextq item read <queue> <key>
-contextq item update <queue> <key> <STATE>
+contextq item update <queue> <key> <state> [--item-id <id> [--note <text>]]
 contextq item history <queue> <key>
+
+contextq mcp
 ```
 
-Behavior:
+Queue creation prints the queue UUID by default. Queue listing shows the most recently updated queues first. Destruction requires `-f` and permanently removes the queue directory without prompting.
 
-- `item push`: creates a new `AVAILABLE` item lifecycle unless rejected by duplicate-available rule
-- `item pop`: claims the next FIFO item and returns its details
-- `item list`: lists items in the queue with optional filters
-- `item read`: shows the most recent lifecycle state for the key and related metadata
-- `item update`: transitions the current active lifecycle for the key to the provided state
-- `item history`: shows all lifecycles and state transitions recorded for the key
+Use `--json` for scripts. The CLI writes results to stdout and errors to stderr. Failed commands exit with a nonzero status. The MCP server reserves stdout for protocol messages.
 
-### Output Format
+## Config discovery
 
-Default output should be human-readable.
+The CLI and MCP server use the same order of precedence. An explicit `--root` overrides `--config`. Otherwise ContextQ checks the current working directory and each parent for `contextq.config`. If it finds no config, it uses `./contextq/`. A config file must contain a nonempty `root` string. See [storage path examples](mcp.md#troubleshooting).
 
-v1 should also support:
+## Storage and concurrency
 
-```bash
---json
+The [store interface](../internal/store/store.go) separates the CLI and MCP tools from the [filesystem implementation](../internal/fsstore/store.go). Each queue has its own directory under the storage root.
+
+```text
+queues/
+  <queue-id>/
+    queue.json
+    events.jsonl
+    lock
 ```
 
-This is important for agent and script integration.
+`queue.json` holds queue metadata. The store derives counts and item states from `events.jsonl`. It takes a shared lock to read the journal and an exclusive lock to change it. Writers flush events before releasing the lock. Queue metadata updates use a temporary file and rename.
 
-### Config Discovery
+The journal contains one JSON object per line. The first event is `QUEUE_CREATED`. Item events are `ITEM_PUSHED`, `ITEM_CLAIMED`, `ITEM_DONE`, `ITEM_FAILED` and `ITEM_CANCELED`. Each item event includes the resulting state. The latest event for an item ID determines its state. Claim metadata can include `worker` and `request_id`. Outcome metadata can include `note`.
 
-`contextq` should discover config in this order:
-
-1. `--config <path>` if provided
-2. `contextq.config` in the current working directory
-3. `contextq.config` in a detected session root
-4. built-in defaults
-
-The implementation may define session-root discovery conservatively at first. A practical v1 choice is:
-
-- current directory only
-- then walk upward until filesystem root looking for `contextq.config`
-
-If no config is found, default to local filesystem storage under `./contextq/`.
-
-The filesystem storage location must be configurable. v1 should support:
-
-- `--root <path>` as an explicit command-line override
-- `"root": "<path>"` in `contextq.config`
-- `./contextq/` as the built-in default when neither is provided
-
-Relative roots in config files are resolved relative to the config file directory. Relative roots passed through `--root` are resolved relative to the current working directory.
-
-## Storage Strategy
-
-## Recommendation
-
-The v1 backend should be a local filesystem append-only journal.
-
-SQLite is deferred until after v1. The v1 implementation should still keep a backend-oriented storage interface so a future SQLite backend can be added without changing the CLI command surface.
-
-### Why Filesystem First
-
-- no dependence on host-installed `sqlite3` tooling
-- directly inspectable by humans and agents
-- maps naturally to the event-journal model
-- simplest default story for a local coordination tool
-
-### Why Defer SQLite
-
-- the filesystem journal is sufficient for the local, inspectable v1 goal
-- backend selection would add configuration and test surface before the default backend is fully hardened
-- SQLite remains a natural future backend, but it is not required for the initial contract
-
-## Backend Interface
-
-The Go code should define a storage interface around domain behavior, not around raw files or SQL.
-
-Suggested interface shape:
-
-```go
-type Store interface {
-    CreateQueue(ctx context.Context, input CreateQueueInput) (Queue, error)
-    ListQueues(ctx context.Context, filter ListQueuesFilter) ([]Queue, error)
-    GetQueue(ctx context.Context, ref QueueRef) (QueueDetails, error)
-    DestroyQueue(ctx context.Context, ref QueueRef) error
-
-    PushItem(ctx context.Context, ref QueueRef, key string) (Item, error)
-    PopItem(ctx context.Context, ref QueueRef) (Item, error)
-    ListItems(ctx context.Context, ref QueueRef, filter ListItemsFilter) ([]Item, error)
-    GetItem(ctx context.Context, ref QueueRef, key string) (ItemDetails, error)
-    UpdateItemState(ctx context.Context, ref QueueRef, key string, nextState ItemState) (Item, error)
-    GetItemHistory(ctx context.Context, ref QueueRef, key string) ([]ItemEvent, error)
-}
-```
-
-This keeps the CLI independent from backend mechanics.
-
-## Event Model
-
-The durable source of truth should be an append-only event journal.
-
-Suggested event types:
-
-- `QUEUE_CREATED`
-- `QUEUE_DESTROYED`
-- `ITEM_PUSHED`
-- `ITEM_CLAIMED`
-- `ITEM_DONE`
-- `ITEM_FAILED`
-- `ITEM_CANCELED`
-
-Each event should include:
-
-- `event_id`
-- `event_type`
-- `queue_id`
-- `item_id`, when applicable
-- `key`, when applicable
-- `timestamp`
-- optional metadata payload
-
-Suggested JSON representation:
+For example, the following event records a new attempt. The example uses line breaks for readability.
 
 ```json
 {
-  "event_id": "evt_123",
+  "event_id": "643a6823-6a47-41da-9b88-fa6a8b84b824",
   "event_type": "ITEM_PUSHED",
   "queue_id": "9f8b6d35-3d7d-46fb-8d4b-7d770a9718f1",
   "item_id": "d5ce2a29-f818-4af4-a9ef-5bb7ab7f01c9",
-  "key": "pkg/foo/bar.go",
+  "key": "colors.txt",
+  "state": "AVAILABLE",
   "timestamp": "2026-05-16T21:00:00Z",
-  "metadata": {
-    "state": "AVAILABLE"
-  }
+  "metadata": {"state": "AVAILABLE"}
 }
 ```
 
-Current state is derived from the latest event for each item lifecycle.
+## Error codes
 
-## Default Filesystem Layout
+| Code | Meaning |
+|---|---|
+| `queue_not_found` | The selected store has no matching queue. |
+| `queue_name_ambiguous` | Multiple queues share that name. Use the UUID. |
+| `duplicate_available_key` | The key is already available or appears twice in a batch. |
+| `no_available_items` | No item was available when the worker tried to claim one. |
+| `invalid_state_transition` | The requested change is invalid for the current state. |
+| `no_active_lifecycle` | No active attempt matches the update, a replayed claim ended, or a read found no attempt for the key. |
+| `force_required` | The caller did not confirm permanent deletion. |
+| `error` | Another error occurred. Read the error message for details. |
 
-Default root:
+## Scope
 
-```text
-./contextq/
-```
-
-Suggested v1 layout:
-
-```text
-contextq/
-  config.json
-  queues/
-    <queue-id>/
-      queue.json
-      events.jsonl
-      lock
-```
-
-### File Roles
-
-- `queue.json`: queue metadata and cached summary fields
-- `events.jsonl`: append-only journal for that queue
-- `lock`: filesystem lock target used to serialize writes
-
-Optional later optimization:
-
-```text
-      snapshot.json
-```
-
-This can cache materialized state for faster reads, but v1 does not require it.
-
-## Filesystem Concurrency
-
-The filesystem backend should:
-
-- use a per-queue lock file
-- hold the lock for all mutating operations
-- append journal records durably before releasing the lock
-
-For reads:
-
-- plain reads are acceptable if they tolerate slightly stale views
-- operations that must be exact, such as `pop`, must run under lock
-
-Suggested approach in Go:
-
-- open the queue lock file
-- acquire an exclusive file lock
-- read current state from journal or snapshot
-- validate transition
-- append event
-- flush and release
-
-The exact locking primitive may vary by platform, but the behavior should be consistent.
-
-## Read Model
-
-The system should materialize these derived concepts:
-
-- queue summary:
-  - total items ever pushed
-  - currently available items
-  - currently claimed items
-  - terminal counts by state
-  - last modified timestamp
-- item current state:
-  - latest state for the most recent lifecycle of a key
-- item history:
-  - all lifecycles and transitions for a key
-
-## Error Handling
-
-Expected v1 errors:
-
-- queue not found
-- queue name ambiguous
-- duplicate available key
-- no available items to pop
-- invalid state transition
-- attempt to update a key with no active lifecycle
-
-Errors should be deterministic and compact.
-
-With `--json`, errors should be machine-readable.
-
-## Scope Boundaries
-
-Explicitly out of scope for v1:
-
-- remote server mode
-- background worker process
-- distributed leases or heartbeats
-- visibility timeouts
-- delayed scheduling
-- multi-host consensus
-- arbitrary payloads beyond string keys and queue context text
-- SQLite or alternate storage backends
-
-## Suggested v1 Implementation Order
-
-1. define domain types and state machine
-2. implement filesystem journal backend
-3. implement CLI queue commands
-4. implement CLI item commands
-5. add `--json` output
-6. harden filesystem concurrency and configurable root behavior
-
-## Open Questions To Resolve In Code
-
-- whether `item read` and `item update` should accept `item_id` as an advanced mode in addition to key
-- whether queue names should be required to be unique
-- whether destroyed queues should be hidden by default or soft-deleted only
-- whether queue context should be immutable after creation in v1
-
-## Recommended v1 Decisions
-
-To keep v1 tight, I recommend:
-
-- queue names are optional and not required to be unique
-- queue context is immutable after creation
-- destroyed queues are hard-deleted for filesystem backend when `-f` is provided
-- advanced `item_id` operations can wait until v2 as long as internals model them explicitly
+ContextQ coordinates processes on one machine. The local server uses stdio. It has no remote transport, scheduling service, automatic claim expiry, or background workers. The host controls agent execution.

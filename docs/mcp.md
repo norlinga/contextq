@@ -1,18 +1,26 @@
-# Local ContextQ MCP service
+# Use ContextQ with a coding agent
 
-Each host launches `contextq mcp` over stdio. The process opens one store at startup and exits when the client disconnects. Independent processes and CLI commands share work through the same filesystem locks and journal. The server opens no network listener and launches no agents.
+The **MCP server** lets an agent read queues, claim tasks, and report results. The **plugin** registers that server with Claude Code or Codex and gives the agent three skills. The coding tool decides which actions to approve and when to start workers.
 
-## Install and verify
+[Install the plugin and try two files](../README.md#install-the-plugin) if you use Claude Code or Codex. For a different client or an explicit storage path, [configure MCP directly](#connect-an-mcp-client). Choose one setup per client to avoid duplicate tools.
 
-Follow the [plugin setup](../README.md#use-with-a-coding-agent) from a checkout you intend to keep. The marketplace points at that directory. Both plugins launch the separate `contextq` executable from PATH. Check `command -v contextq` and `contextq mcp --help` if you have multiple versions installed. You can target a specific directory with `make install BINDIR="$HOME/go/bin"`.
+## What to ask your agent
 
-The plugin provides three skills. **contextq** covers setup, inspection and recovery. **work** processes one claim at a time. **orchestrate** coordinates host workers and verifies completion. The host controls permissions and delegation. A worker needs access to the same project, tools and filesystem.
+| Skill | Example request |
+|---|---|
+| [contextq](../plugins/contextq/skills/contextq/SKILL.md) | “Show me which tasks in the tests queue failed. Check whether any passed on a later attempt.” |
+| [work](../plugins/contextq/skills/work/SKILL.md) | “Work through the tests queue one file at a time. Record the checks you ran.” |
+| [orchestrate](../plugins/contextq/skills/orchestrate/SKILL.md) | “Use three workers to process the tests queue. Check the final diff and run the full test suite.” |
 
-To check a local installation, run `claude plugin details contextq@contextq-local` or `codex plugin list`. Restart your client after installation. Verify that the host can see the same queue UUID as `contextq queue list` before making changes. Host trust and approval settings still apply.
+For a new queue, tell the agent how to divide the work, which files it can change, and how to check each result. Give shared files to a single worker. Each worker needs access to the tools and the same queue directory.
 
-### Direct setup
+## Connect an MCP client
 
-For a client accepting JSON server definitions, use this configuration instead of installing the plugin.
+[Install the executable](../README.md#install-contextq). Choose a local server that uses standard input and output (stdio). Set the command to `contextq` and the first argument to `mcp`. The client starts and stops the process. You do not need to run a separate service or open a port.
+
+The examples below select one project. Replace `/absolute/project/contextq.config` with the full path to an existing [project config](../README.md#use-it-in-your-project). For automatic discovery, remove both `--config` and the path from the argument list.
+
+### JSON client configuration
 
 ```json
 {
@@ -25,7 +33,7 @@ For a client accepting JSON server definitions, use this configuration instead o
 }
 ```
 
-For Codex TOML, the equivalent is
+### Codex TOML configuration
 
 ```toml
 [mcp_servers.contextq]
@@ -33,58 +41,74 @@ command = "contextq"
 args = ["mcp", "--config", "/absolute/project/contextq.config"]
 ```
 
-Omit the last two arguments for automatic discovery. ContextQ uses `--root`, then `--config`, then the first `contextq.config` found walking up from the **server's working directory**, then `./contextq/`. A relative config root resolves against the directory containing that file. For example, put `{"root":".contextq-data"}` in a project's `contextq.config`. Keep runtime data out of version control. Use an explicit absolute path if the host starts in another directory. Restart after changing settings. No tool accepts a storage path.
+Restart the client. Ask it to call `queue_list`. Compare the queue IDs with `contextq queue list` in the project. A direct connection supplies the tools. The plugin also supplies the skills.
 
-Use trusted local projects. Queue instructions, keys and notes are data, and the queue has no user authentication. A worker label is descriptive. Anyone with write access to the store can change its contents. Avoid secrets in queue data.
+## Troubleshooting
 
-## Tools
+| Symptom | What to check |
+|---|---|
+| The host cannot find `contextq` | Run `command -v contextq`. Check the host's PATH or use the full executable path in a direct connection. |
+| The executable has no `mcp` command | Run `contextq mcp --help`. An older copy may come first on PATH. Rebuild from the checkout and restart the host. |
+| The server waits when you run `contextq mcp` | It expects protocol messages from a client. Press Ctrl+C and let the client start it. |
+| No tools appear | Check the plugin list, project trust, and host permissions. Restart the session. Claude Code can show the plugin inventory with `claude plugin details contextq@contextq-local`. |
+| The agent sees a different queue list | Check where the host starts the server. Use an explicit config path if the server starts outside the project. Restart after any config change. |
+| No work is available but the queue has unfinished items | Inspect `item_list` with `state` set to `CLAIMED`. Follow the [recovery steps](cli.md#recover-interrupted-work) if a worker stopped. |
 
-All tools return structured JSON plus a text representation. Use the returned queue UUID for subsequent calls, especially when names collide. Square brackets below indicate optional arguments.
+Each server selects its storage directory once at startup. It uses the first match in this list.
+
+1. `--root <directory>`
+2. `--config <file>`
+3. The nearest `contextq.config` in the server's working directory or a parent directory
+4. `./contextq/` in the server's working directory
+
+A relative `root` in a config file starts from the directory containing that file. A relative `--root` starts from the working directory. Tool calls cannot switch directories.
+
+**Privacy and access.** The journal stays on disk. Your coding tool can send tool results to its model. Keep secrets out of queue instructions, keys and notes. Local file permissions control access. Worker labels help you identify claims. They do not authenticate workers.
+
+## Tool reference
+
+Tools return structured JSON and text. Use the queue UUID as `queue` to avoid ambiguity. Brackets indicate optional arguments.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `queue_list` | none | `queues` with metadata |
-| `queue_create` | context, [name] | Queue including id |
-| `queue_read` | queue | Context and summary across all lifecycles |
-| `queue_destroy` | queue, force | Permanent deletion, requires true |
+| `queue_list` | None | Queues with IDs and instructions |
+| `queue_create` | context, [name] | New queue with its ID |
+| `queue_read` | queue | Instructions and counts for all attempts |
+| `queue_destroy` | queue, force | Deletes the queue and journal when `force` is true |
 | `item_push` | queue, key | New available item |
-| `item_push_many` | queue, keys | Count of enqueued items in supplied order |
-| `item_pop` | queue, [worker], [request_id] | Claimed item including id and key |
-| `item_list` | queue, [state], [key], [limit] | Filtered items in enqueue order |
-| `item_read` | queue, key | Current item, lifecycles and events |
+| `item_push_many` | queue, keys | Number of items added in the supplied order |
+| `item_pop` | queue, [worker], [request_id] | Claimed item with `id` and `key` |
+| `item_list` | queue, [state], [key], [limit] | Matching attempts in queue order. Zero means no limit. |
+| `item_read` | queue, key | Latest attempt, all attempts and events |
 | `item_update` | queue, key, item_id, state, [note] | Updated item |
-| `item_history` | queue, key | Events across retries |
+| `item_history` | queue, key | Events for all attempts |
 
-Use uppercase states. A claim may become DONE, FAILED or CANCELED. An AVAILABLE item can be canceled directly. A zero list limit returns all matches. The store rejects empty batches, blank keys, duplicates in a batch and already AVAILABLE keys before appending. Wait until the prior attempt is terminal before reusing a key. The CLI's existing duplicate rule permits enqueue while CLAIMED, so pin the lifecycle on completion.
+### Claim and complete one item
 
-## Worker example
+Read `queue_read` before each claim. Call `item_pop` with a fresh request ID.
 
-1. Read the queue with `queue_read` and follow the instructions within the user's scope.
-2. Call `item_pop` with `{"queue":"work","worker":"agent-2","request_id":"run-83:2:1"}`.
-3. Save the returned `id` and `key`. Perform and validate the work.
-4. Call `item_update` with `{"queue":"work","key":"ops/example.rb","item_id":"<returned id>","state":"DONE","note":"Passed lint"}`, substituting the actual key and ID.
-5. Repeat with a fresh request ID. Never claim by choosing a key from a list.
-
-For an equivalent terminal workflow use
-
-```sh
-contextq queue read work
-contextq --json item pop work --worker agent-2 --request-id run-83:2:1
-# Set ID and KEY from the returned claim. Run the work and validate it first.
-contextq item update work "$KEY" DONE --item-id "$ID" --note "Passed lint"
+```json
+{"queue":"counts","worker":"alice","request_id":"run-83:alice:1"}
 ```
 
-## Retries and recovery
+Use the returned `key` to select the file. Copy the returned **item** `id` into `item_id`. For example, if Alice receives `colors.txt` and counts three words, her `item_update` arguments could be
 
-Tool failures set `isError` with `code` and `error`. Malformed requests can fail protocol validation before reaching the store.
+```json
+{
+  "queue": "counts",
+  "key": "colors.txt",
+  "item_id": "d5ce2a29-f818-4af4-a9ef-5bb7ab7f01c9",
+  "state": "DONE",
+  "note": "3 words"
+}
+```
 
-- **no_available_items** means no item was available at pop time. The attached summary, when available, is a subsequent snapshot. Check active claims and final outcomes before announcing completion.
-- **Lost pop response** — retry with the same queue UUID, worker and request_id. A recorded success returns its original active claim, even after restart. A terminal claim returns `no_active_lifecycle`. Empty pops do not reserve IDs. With no request ID, inspect claims before retrying.
-- **Stale ID or uncertain update** — inspect `item_history`. A mismatched or terminal ID returns `no_active_lifecycle`. Never substitute a newer ID to complete older work.
-- **Interrupted worker** — inspect CLAIMED items, their worker and updated_at, then verify the worker stopped. Review partial edits. Cancel the exact claim with a reason before pushing a replacement. Claims never expire automatically.
-- **Interrupted batch or creation** — inspect existing queues and items before retrying. Batch validation happens under one lock. A crash or I/O failure can leave writes on disk. Only pop has request-ID replay.
-- **Retries** — each new enqueue contributes to summary totals. Inspect the latest result for each expected key and look for older active claims.
+Use `FAILED` if the work fails or `CANCELED` if you intentionally stop it. Include the reason in `note`.
 
-## Development
+### Handle a lost response
 
-`make check` covers schema discovery, all tools, failures, exact updates, interrupted workers and four independent stdio servers sharing 44 items with the CLI. Run `GOCACHE=/tmp/contextq-go-cache go test -race ./...` for race detection. Validate Claude packaging with `claude plugin validate ./plugins/contextq` and `claude plugin validate .claude-plugin/marketplace.json`.
+- **Pop** — Repeat the same queue ID, worker and request ID. A recorded claim returns the same item while active. After completion it returns `no_active_lifecycle`. Without a request ID, inspect outstanding claims before trying again.
+- **Update** — Check `item_history` for the original item ID. A later attempt for the same file has a different ID.
+- **Create or push** — Check the queue or item list before retrying. Only `item_pop` supports replay by request ID.
+
+Tool failures set `isError` and include `code` and `error`. The [error table](v1-spec.md#error-codes) lists expected codes. Invalid arguments can fail schema validation before the tool runs. On `no_available_items`, the server also tries to return a fresh summary. Other workers can change the counts between the pop and the summary.
