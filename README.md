@@ -14,21 +14,49 @@ Use ContextQ for independent tasks on one machine. Your coding tool starts the a
 
 ## Install ContextQ
 
-Use a Unix shell with Go 1.25 or later and Make. Open the top directory of the [ContextQ source code](https://github.com/norlinga/contextq) that contains the Makefile and the `plugins/` directory. If you have an older CLI, rebuild it to get MCP support.
+**Upgrading to v0.3.0?** Stop all workers and MCP servers before replacing the executable. Upgrade them together because the lock location changed. Existing queue data needs no conversion. See the [changelog](CHANGELOG.md).
+
+### With Go
+
+Use Go 1.25 or later. Run this from any directory.
 
 ```sh
-make install
-export PATH="$HOME/.local/bin:$PATH"
+go install github.com/norlinga/contextq/cmd/contextq@latest
+```
+
+To pin this release, use `go install github.com/norlinga/contextq/cmd/contextq@v0.3.0`.
+
+Go installs the executable in `go env GOBIN` or, when that is empty, the first GOPATH entry's `bin` directory. With the default settings, add it to the current shell on macOS or Linux with `export PATH="$HOME/go/bin:$PATH"`. In Windows PowerShell use `$env:Path = "$HOME\go\bin;$env:Path"`.
+
+### From a release archive
+
+Download the matching archive and `checksums.txt` from [GitHub Releases](https://github.com/norlinga/contextq/releases/latest). Compare its SHA-256 digest with the entry in the checksum file. Extract `contextq` into a directory on your PATH. On Windows, use the AMD64 ZIP, check it with `Get-FileHash .\contextq_0.3.0_windows_amd64.zip`, and add the folder containing `contextq.exe` to your user PATH.
+
+### From a source checkout
+
+With Go and Make installed, run `make install` from the checkout in a Unix shell. Add `$HOME/.local/bin` to your PATH. Builds without version metadata report `dev`.
+
+### Check the installation
+
+```sh
+contextq --version
 contextq mcp --help
 ```
 
-You should see help for the MCP server. The command above sets `PATH` for the current shell. Make sure your coding tool can also find `contextq` when it starts.
+Restart your coding tool after changing its PATH.
 
 [Install the plugin](#install-the-plugin) for Claude Code or Codex, [connect another MCP client](docs/mcp.md#connect-an-mcp-client), or [use the terminal alone](#try-the-cli-without-an-agent).
 
 ## Install the plugin
 
-Run the commands for your coding tool from the **ContextQ checkout**. Keep this directory in place. The local plugin catalog points to it. The plugin uses the executable you installed above.
+The CLI includes the MCP server. The optional plugins also need the manifests and skills in a **ContextQ checkout**. If you installed only the executable, get the matching checkout first.
+
+```sh
+git clone --branch v0.3.0 https://github.com/norlinga/contextq.git contextq-plugin
+cd contextq-plugin
+```
+
+Run the commands for your coding tool from the checkout. Keep this directory in place. The local plugin catalog points to it. The plugin uses the executable you installed above.
 
 ### Claude Code
 
