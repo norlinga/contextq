@@ -21,6 +21,17 @@ import (
 	"github.com/norlinga/contextq/internal/store"
 )
 
+// JSON can escape one byte as six. Even with maximum metadata, new
+// events leave 4 KiB for the envelope within the original 64 KiB limit.
+// Allow larger lines for transitions on keys written by older releases.
+const (
+	maxKeyBytes       = 8192
+	maxWorkerBytes    = 1024
+	maxRequestIDBytes = 1024
+	maxNoteBytes      = 2048
+	maxLineBytes      = 128 * 1024
+)
+
 // Store is a filesystem-backed implementation of store.Store.
 type Store struct {
 	root string
@@ -72,7 +83,7 @@ func (s *Store) CreateQueue(ctx context.Context, input store.CreateQueueInput) (
 		return domain.Queue{}, err
 	}
 
-	unlock, err := lockFile(filepath.Join(dir, "lock"))
+	unlock, err := s.lock(ctx, q.ID, exclusive)
 	if err != nil {
 		return domain.Queue{}, err
 	}
@@ -111,7 +122,12 @@ func (s *Store) ListQueues(ctx context.Context) ([]domain.Queue, error) {
 		if !entry.IsDir() {
 			continue
 		}
-		q, err := readQueue(filepath.Join(queuesRoot, entry.Name(), "queue.json"))
+		unlock, err := s.lock(ctx, entry.Name(), shared)
+		if err != nil {
+			return nil, err
+		}
+		q, err := readQueue(s.queuePath(entry.Name()))
+		unlock()
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -130,11 +146,7 @@ func (s *Store) GetQueue(ctx context.Context, ref store.QueueRef) (domain.QueueD
 	if err := ctx.Err(); err != nil {
 		return domain.QueueDetails{}, err
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return domain.QueueDetails{}, err
-	}
-	unlock, err := rlockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, shared)
 	if err != nil {
 		return domain.QueueDetails{}, err
 	}
@@ -151,17 +163,12 @@ func (s *Store) DestroyQueue(ctx context.Context, ref store.QueueRef) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return err
-	}
-	dir := s.queueDir(q.ID)
-	unlock, err := lockFile(filepath.Join(dir, "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, exclusive)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return os.RemoveAll(dir)
+	return os.RemoveAll(s.queueDir(q.ID))
 }
 
 func (s *Store) PushItem(ctx context.Context, ref store.QueueRef, key string) (domain.Item, error) {
@@ -185,16 +192,15 @@ func (s *Store) PushMany(ctx context.Context, ref store.QueueRef, keys []string)
 		if strings.TrimSpace(key) == "" {
 			return nil, fmt.Errorf("item key is required")
 		}
+		if len(key) > maxKeyBytes {
+			return nil, fmt.Errorf("key exceeds %d bytes", maxKeyBytes)
+		}
 		if seen[key] {
 			return nil, fmt.Errorf("%w: %s", store.ErrDuplicateAvailableKey, key)
 		}
 		seen[key] = true
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := lockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, exclusive)
 	if err != nil {
 		return nil, err
 	}
@@ -234,13 +240,7 @@ func (s *Store) PopAs(ctx context.Context, ref store.QueueRef, worker, requestID
 	if err := ctx.Err(); err != nil {
 		return domain.Item{}, err
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return domain.Item{}, err
-	}
-
-	dir := s.queueDir(q.ID)
-	unlock, err := lockFile(filepath.Join(dir, "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, exclusive)
 	if err != nil {
 		return domain.Item{}, err
 	}
@@ -261,6 +261,12 @@ func (s *Store) PopAs(ctx context.Context, ref store.QueueRef, worker, requestID
 				return item, nil
 			}
 		}
+	}
+	if len(worker) > maxWorkerBytes {
+		return domain.Item{}, fmt.Errorf("worker exceeds %d bytes", maxWorkerBytes)
+	}
+	if len(requestID) > maxRequestIDBytes {
+		return domain.Item{}, fmt.Errorf("request_id exceeds %d bytes", maxRequestIDBytes)
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.Item{}, err
@@ -296,11 +302,7 @@ func (s *Store) ListItems(ctx context.Context, ref store.QueueRef, filter store.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := rlockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, shared)
 	if err != nil {
 		return nil, err
 	}
@@ -328,18 +330,14 @@ func (s *Store) ListItems(ctx context.Context, ref store.QueueRef, filter store.
 }
 
 func (s *Store) GetItem(ctx context.Context, ref store.QueueRef, key string) (domain.ItemDetails, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.ItemDetails{}, err
-	}
-	q, err := s.resolveQueue(ctx, ref)
+	events, err := s.GetItemHistory(ctx, ref, key)
 	if err != nil {
 		return domain.ItemDetails{}, err
 	}
-	events, err := s.GetItemHistory(ctx, store.QueueRef(q.ID), key)
-	if err != nil {
-		return domain.ItemDetails{}, err
+	if len(events) == 0 {
+		return domain.ItemDetails{}, store.ErrNoActiveLifecycle
 	}
-	lifecycles := materializeItems(q.ID, events)
+	lifecycles := materializeItems(events[0].QueueID, events)
 	if len(lifecycles) == 0 {
 		return domain.ItemDetails{}, store.ErrNoActiveLifecycle
 	}
@@ -366,16 +364,13 @@ func (s *Store) update(ctx context.Context, ref store.QueueRef, key, id string, 
 	if err := ctx.Err(); err != nil {
 		return domain.Item{}, err
 	}
+	if len(note) > maxNoteBytes {
+		return domain.Item{}, fmt.Errorf("note exceeds %d bytes", maxNoteBytes)
+	}
 	if !nextState.Valid() {
 		return domain.Item{}, store.ErrInvalidStateTransition
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return domain.Item{}, err
-	}
-
-	dir := s.queueDir(q.ID)
-	unlock, err := lockFile(filepath.Join(dir, "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, exclusive)
 	if err != nil {
 		return domain.Item{}, err
 	}
@@ -414,11 +409,7 @@ func (s *Store) GetItemHistory(ctx context.Context, ref store.QueueRef, key stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	q, err := s.resolveQueue(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := rlockFile(filepath.Join(s.queueDir(q.ID), "lock"))
+	q, unlock, err := s.openQueue(ctx, ref, shared)
 	if err != nil {
 		return nil, err
 	}
@@ -436,20 +427,20 @@ func (s *Store) GetItemHistory(ctx context.Context, ref store.QueueRef, key stri
 	return out, nil
 }
 
-func (s *Store) resolveQueue(ctx context.Context, ref store.QueueRef) (domain.Queue, error) {
+func (s *Store) resolveQueueID(ctx context.Context, ref store.QueueRef) (string, error) {
 	if string(ref) == "" {
-		return domain.Queue{}, store.ErrQueueNotFound
+		return "", store.ErrQueueNotFound
 	}
 	if _, err := uuid.Parse(string(ref)); err == nil && len(ref) == 36 {
-		if q, err := readQueue(s.queuePath(string(ref))); err == nil {
-			return q, nil
+		if _, err := os.Stat(s.queuePath(string(ref))); err == nil {
+			return string(ref), nil
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return domain.Queue{}, err
+			return "", err
 		}
 	}
 	queues, err := s.ListQueues(ctx)
 	if err != nil {
-		return domain.Queue{}, err
+		return "", err
 	}
 	var matches []domain.Queue
 	for _, q := range queues {
@@ -459,11 +450,11 @@ func (s *Store) resolveQueue(ctx context.Context, ref store.QueueRef) (domain.Qu
 	}
 	switch len(matches) {
 	case 1:
-		return matches[0], nil
+		return matches[0].ID, nil
 	case 0:
-		return domain.Queue{}, store.ErrQueueNotFound
+		return "", store.ErrQueueNotFound
 	default:
-		return domain.Queue{}, store.ErrQueueNameAmbiguous
+		return "", store.ErrQueueNameAmbiguous
 	}
 }
 
@@ -484,32 +475,56 @@ func (s *Store) eventsPath(id string) string {
 	return filepath.Join(s.queueDir(id), "events.jsonl")
 }
 
-func lockFile(path string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+type lockMode int
+
+const (
+	shared lockMode = iota
+	exclusive
+)
+
+// Keep the lock inode alive across deletion, including while waiters hold it.
+func (s *Store) lock(ctx context.Context, id string, mode lockMode) (func(), error) {
+	dir := filepath.Join(s.root, "locks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	l := flock.New(path)
-	if err := l.Lock(); err != nil {
+	l := flock.New(filepath.Join(dir, id+".lock"))
+	acquire := l.TryLockContext
+	if mode == shared {
+		acquire = l.TryRLockContext
+	}
+	unlock := func() { _ = l.Close() }
+	_, err := acquire(ctx, 10*time.Millisecond)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		unlock()
 		return nil, err
 	}
-	return func() {
-		_ = l.Unlock()
-		_ = l.Close()
-	}, nil
+	return unlock, nil
 }
 
-func rlockFile(path string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+func (s *Store) openQueue(ctx context.Context, ref store.QueueRef, mode lockMode) (domain.Queue, func(), error) {
+	id, err := s.resolveQueueID(ctx, ref)
+	if err != nil {
+		return domain.Queue{}, nil, err
 	}
-	l := flock.New(path)
-	if err := l.RLock(); err != nil {
-		return nil, err
+	unlock, err := s.lock(ctx, id, mode)
+	if err != nil {
+		return domain.Queue{}, nil, err
 	}
-	return func() {
-		_ = l.Unlock()
-		_ = l.Close()
-	}, nil
+	// A destroy may have won the lock after resolution. Never redirect a
+	// pending operation to a new queue that happens to have the same name.
+	q, err := readQueue(s.queuePath(id))
+	if err != nil {
+		unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			err = store.ErrQueueNotFound
+		}
+		return domain.Queue{}, nil, err
+	}
+	return q, unlock, nil
 }
 
 func readQueue(path string) (domain.Queue, error) {
@@ -567,7 +582,7 @@ func appendEvent(path string, events ...domain.ItemEvent) error {
 		if err := encoder.Encode(event); err != nil {
 			return err
 		}
-		if data.Len()-start >= bufio.MaxScanTokenSize {
+		if data.Len()-start >= maxLineBytes {
 			return fmt.Errorf("event exceeds journal line limit")
 		}
 	}
@@ -600,18 +615,6 @@ func appendEvent(path string, events ...domain.ItemEvent) error {
 	return nil
 }
 
-// syncDir fsyncs a directory so file creations and renames within it survive
-// a host crash. Linux requires this — fsyncing a renamed file alone does not
-// flush the parent directory's updated entry.
-func syncDir(dir string) error {
-	f, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
-}
-
 func readEvents(path string) ([]domain.ItemEvent, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -624,6 +627,7 @@ func readEvents(path string) ([]domain.ItemEvent, error) {
 
 	var events []domain.ItemEvent
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(nil, maxLineBytes)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {

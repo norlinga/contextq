@@ -206,9 +206,7 @@ func TestRootFlagOverridesConfig(t *testing.T) {
 	configPath := filepath.Join(dir, "contextq.config")
 	configRoot := filepath.Join(dir, "config-data")
 	overrideRoot := filepath.Join(dir, "override-data")
-	if err := os.WriteFile(configPath, []byte(`{"root":"`+configRoot+`"}`), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
+	writeConfigFile(t, configPath, configRoot)
 
 	_ = strings.TrimSpace(runCLI(t, "--config", configPath, "--root", overrideRoot, "queue", "create", "agent context"))
 	if _, err := os.Stat(overrideRoot); err != nil {
@@ -254,8 +252,17 @@ func writeTestConfig(t *testing.T) string {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "contextq.config")
 	root := filepath.Join(dir, "data")
-	if err := os.WriteFile(configPath, []byte(`{"root":"`+root+`"}`), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
+	writeConfigFile(t, configPath, root)
 	return configPath
+}
+
+func writeConfigFile(t *testing.T, path, root string) {
+	t.Helper()
+	data, err := json.Marshal(configFile{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

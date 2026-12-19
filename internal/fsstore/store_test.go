@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -240,7 +241,7 @@ func TestResolveQueueByNamePropagatesCanceledContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.resolveQueue(ctx, store.QueueRef("named")); !errors.Is(err, context.Canceled) {
+	if _, err := s.resolveQueueID(ctx, store.QueueRef("named")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("resolveQueue(canceled, named) error = %v, want context.Canceled", err)
 	}
 }
@@ -252,7 +253,7 @@ func TestReadBlocksWhileExclusiveLockHeld(t *testing.T) {
 		t.Fatalf("CreateQueue() error = %v", err)
 	}
 
-	lockPath := filepath.Join(s.queueDir(q.ID), "lock")
+	lockPath := filepath.Join(s.root, "locks", q.ID+".lock")
 	holder := flock.New(lockPath)
 	if err := holder.Lock(); err != nil {
 		t.Fatalf("acquire exclusive lock: %v", err)
@@ -435,6 +436,145 @@ func TestQueueNamesAreNeverPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.GetQueue(t.Context(), store.QueueRef("../queues/"+q.ID)); !errors.Is(err, store.ErrQueueNotFound) {
+		t.Fatal(err)
+	}
+}
+
+// flock checks Done when its first nonblocking acquisition fails.
+type waitingContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *waitingContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestPendingQueueOperation(t *testing.T) {
+	for _, action := range []string{"destroy", "cancel read", "cancel push"} {
+		t.Run(action, func(t *testing.T) {
+			s := New(t.TempDir())
+			q, err := s.CreateQueue(t.Context(), store.CreateQueueInput{Context: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := store.QueueRef(q.ID)
+			_, unlock, err := s.openQueue(t.Context(), ref, exclusive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := sync.OnceFunc(unlock)
+			defer release()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := &waitingContext{Context: ctx, waiting: make(chan struct{})}
+			done := make(chan error, 1)
+			go func() {
+				if action == "cancel read" {
+					_, err := s.GetQueue(c, ref)
+					done <- err
+					return
+				}
+				_, err := s.PushItem(c, ref, "pending")
+				done <- err
+			}()
+			select {
+			case <-c.waiting:
+			case <-time.After(3 * time.Second):
+				t.Fatal("operation never waited for the lock")
+			}
+			want := context.Canceled
+			if action == "destroy" {
+				// Perform the deletion under the exclusive lock held above.
+				if err := os.RemoveAll(s.queueDir(q.ID)); err != nil {
+					t.Fatal(err)
+				}
+				release()
+				want = store.ErrQueueNotFound
+			} else {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, want) {
+					t.Fatalf("got %v, want %v", err, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("operation still blocked")
+			}
+			release()
+			if action == "destroy" {
+				if _, err := os.Stat(s.queueDir(q.ID)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("queue recreated: %v", err)
+				}
+			} else if items, err := s.ListItems(t.Context(), ref, store.ListItemsFilter{}); err != nil || len(items) != 0 {
+				t.Fatalf("items=%v error=%v", items, err)
+			}
+		})
+	}
+}
+
+func TestJournalFieldLimits(t *testing.T) {
+	ctx := t.Context()
+	s := New(t.TempDir())
+	q, err := s.CreateQueue(ctx, store.CreateQueueInput{Context: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := store.QueueRef(q.ID)
+	// Every byte expands to six bytes on disk.
+	key := strings.Repeat("<", maxKeyBytes)
+	worker := strings.Repeat("&", maxWorkerBytes)
+	request := strings.Repeat(">", maxRequestIDBytes)
+	note := strings.Repeat("<", maxNoteBytes)
+	if _, err := s.PushMany(ctx, ref, []string{"first", key + "x"}); err == nil {
+		t.Fatal("accepted oversized batch key")
+	}
+	item, err := s.PushItem(ctx, ref, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PopAs(ctx, ref, worker+"x", request); err == nil {
+		t.Fatal("accepted oversized worker")
+	}
+	if _, err := s.PopAs(ctx, ref, worker, request+"x"); err == nil {
+		t.Fatal("accepted oversized request")
+	}
+	claim, err := s.PopAs(ctx, ref, worker, request)
+	if err != nil || claim.ID != item.ID {
+		t.Fatalf("claim %s: %v", claim.ID, err)
+	}
+	if _, err := s.UpdateByID(ctx, ref, key, item.ID, domain.ItemStateDone, note+"x"); err == nil {
+		t.Fatal("accepted oversized note")
+	}
+	if _, err := s.UpdateByID(ctx, ref, key, item.ID, domain.ItemStateDone, note); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetItem(ctx, ref, key)
+	if err != nil || got.Current.Note != note || got.Current.Worker != worker || got.Current.RequestID != request {
+		t.Fatalf("metadata failed to round trip: %v", err)
+	}
+}
+
+func TestLegacyLongKeyCanFinish(t *testing.T) {
+	s := New(t.TempDir())
+	ctx := t.Context()
+	q, err := s.CreateQueue(ctx, store.CreateQueueInput{Context: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("x", 65190)
+	event := itemEvent(q.ID, "old", key, domain.EventTypeItemPushed, domain.ItemStateAvailable, s.now())
+	if err := appendEvent(s.eventsPath(q.ID), event); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.QueueRef(q.ID)
+	if _, err := s.PopAs(ctx, ref, "worker", strings.Repeat("r", 1024)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateByID(ctx, ref, key, "old", domain.ItemStateDone, ""); err != nil {
 		t.Fatal(err)
 	}
 }

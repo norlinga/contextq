@@ -14,6 +14,8 @@ TRELLIS_SIDECARS := \
 	internal/cli/item.go.trellis \
 	internal/domain/domain.go.trellis \
 	internal/store/store.go.trellis \
+	internal/fsstore/sync_windows.go.trellis \
+	internal/fsstore/sync_other.go.trellis \
 	internal/fsstore/store.go.trellis
 
 .PHONY: check build install test vet trellis-lint

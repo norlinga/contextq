@@ -87,7 +87,7 @@ func New(st store.Store) *mcp.Server {
 		err := st.DestroyQueue(ctx, in.Queue)
 		return destruction{err == nil}, err
 	})
-	add(s, "item_push", "Enqueue one key. Reuse a key only after its previous lifecycle is terminal.", write, func(ctx context.Context, in keyInput) (domain.Item, error) {
+	add(s, "item_push", "Enqueue one key. An AVAILABLE duplicate is rejected. Wait for earlier claims to finish to avoid overlapping work.", write, func(ctx context.Context, in keyInput) (domain.Item, error) {
 		return st.PushItem(ctx, in.Queue, in.Key)
 	})
 	add(s, "item_push_many", "Enqueue distinct keys in order. Duplicate available keys reject the full batch before writing.", write, func(ctx context.Context, in batchInput) (batchResult, error) {

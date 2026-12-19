@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-12-18
-@reviewed: 2026-12-18
+@reviewed: 2026-12-19
 
 Feature: Local MCP tools
   "Exposes typed queue operations over a server bound to one store."
@@ -15,6 +15,7 @@ Feature: Local MCP tools
     - domain.ItemState
 
   Invariants:
+    - Push descriptions MUST distinguish duplicate available keys from overlapping claims
     - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
     - Tool calls MUST use the store selected at startup
     - Updates MUST target the exact item ID returned by pop

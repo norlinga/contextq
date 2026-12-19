@@ -1,0 +1,23 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+
+Feature: Directory sync on Windows
+  "Handles directory durability after metadata replacement and journal creation."
+
+  Provides:
+    - fsstore.windows.syncDir
+
+  Invariants:
+    - Directory flushes MUST only run where supported
+
+  Scenario (happy-path): Create queue
+    Given a writable storage directory
+    When queue metadata is created
+    Then directory synchronization respects platform capabilities
+
+  Scenario (negative): Directory handles lack write access
+    Given a directory handle cannot be flushed on Windows
+    When the store completes a file write
+    Then it skips the directory flush without suppressing file errors

@@ -1,0 +1,23 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+
+Feature: Directory sync outside Windows
+  "Handles directory durability after metadata replacement and journal creation."
+
+  Provides:
+    - fsstore.other.syncDir
+
+  Invariants:
+    - Directory flushes MUST only run where supported
+
+  Scenario (happy-path): Create queue
+    Given a writable storage directory
+    When queue metadata is created
+    Then directory synchronization respects platform capabilities
+
+  Scenario (negative): Directory disappears
+    Given the target directory no longer exists
+    When the store tries to flush it
+    Then it returns the open error
