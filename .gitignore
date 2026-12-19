@@ -1,5 +1,6 @@
 # Build artifacts
 /bin/
+/dist/
 
 # Local contextq runtime data and scratch config
 /contextq/
