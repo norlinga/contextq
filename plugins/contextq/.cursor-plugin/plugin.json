@@ -1,0 +1,14 @@
+{
+  "name": "contextq",
+  "displayName": "ContextQ",
+  "version": "0.3.0",
+  "description": "Coordinate local agents through durable FIFO work queues. Requires contextq on PATH.",
+  "author": {
+    "name": "norlinga"
+  },
+  "homepage": "https://contextq.longship.dev",
+  "repository": "https://github.com/norlinga/contextq",
+  "license": "MIT",
+  "logo": "assets/icon.svg",
+  "mcpServers": "./.mcp.json"
+}

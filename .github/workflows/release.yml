@@ -18,7 +18,7 @@ jobs:
       - name: Verify versions and extract release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for manifest in plugins/contextq/{.claude-plugin,.codex-plugin}/plugin.json; do
+          for manifest in plugins/contextq/{.claude-plugin,.codex-plugin,.cursor-plugin}/plugin.json; do
             jq -e --arg version "$version" '.version == $version' "$manifest"
           done
           awk -v tag="$GITHUB_REF_NAME" '/^## / {printSection = ($2 == tag); next} printSection' CHANGELOG.md > "$RUNNER_TEMP/notes.md"

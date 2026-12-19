@@ -25,7 +25,7 @@ Use Go 1.25 or later and Make. Install the Trellis CLI to run the full checks.
 | `internal/store/` | Shared storage interface and error codes |
 | `internal/fsstore/` | Journal, file locks and recovery of state from events |
 | `plugins/contextq/` | Shared skills, host manifests and MCP launch settings |
-| `.agents/plugins/marketplace.json` and `.claude-plugin/marketplace.json` | Local plugin catalogs |
+| `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json`, and `.cursor-plugin/marketplace.json` | Local plugin catalogs |
 
 Read and update the paired `.trellis` contract before changing a source file. Add new source contracts to `TRELLIS_SIDECARS` in the Makefile. Keep build output, local queues, private agent settings and personal config files out of Git.
 

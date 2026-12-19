@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="ContextQ">
+  <rect width="48" height="48" rx="9" fill="#35646e"/>
+  <g fill="#fdfaf4">
+    <!-- Two queued items form the bowl of the Q -->
+    <path d="M12 8h21a4 4 0 0 1 4 4v13h-6.5V14.5H8V12a4 4 0 0 1 4-4z"/>
+    <path d="M8 17.5h6.5v13H24V37H12a4 4 0 0 1-4-4z"/>
+    <!-- One claimed item leaves as the tail -->
+    <path d="M25.6 30.2l4.6-4.6L41.5 36.9l-4.6 4.6z"/>
+  </g>
+</svg>
