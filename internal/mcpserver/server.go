@@ -66,8 +66,8 @@ type batchResult struct {
 }
 
 // New binds every tool to one preconfigured store.
-func New(st store.Store) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "contextq", Version: "0.3.0"}, &mcp.ServerOptions{
+func New(st store.Store, version string) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "contextq", Version: version}, &mcp.ServerOptions{
 		Instructions: "Read queue context before each pop. Only item_pop claims work. Use the returned id as item_id for updates. Never retry a lost pop blindly. No available items may mean workers are still active.",
 	})
 	add(s, "queue_list", "Discover local queues and their UUIDs.", read, func(ctx context.Context, _ struct{}) (queues, error) {

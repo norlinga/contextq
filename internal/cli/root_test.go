@@ -266,3 +266,12 @@ func writeConfigFile(t *testing.T, path, root string) {
 		t.Fatal(err)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	old := releaseVersion
+	t.Cleanup(func() { releaseVersion = old })
+	releaseVersion = "1.2.3"
+	if got := runCLI(t, "--version"); strings.TrimSpace(got) != "contextq version 1.2.3" {
+		t.Fatalf("unexpected version %q", got)
+	}
+}

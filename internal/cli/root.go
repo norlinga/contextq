@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"io"
+	"runtime/debug"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/norlinga/contextq/internal/fsstore"
@@ -10,6 +12,20 @@ import (
 	"github.com/norlinga/contextq/internal/store"
 	"github.com/spf13/cobra"
 )
+
+// GoReleaser sets releaseVersion for archives. Versioned go installs
+// already carry their module version in the executable.
+var releaseVersion string
+
+func executableVersion() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "dev"
+}
 
 type options struct {
 	jsonOutput bool
@@ -32,6 +48,7 @@ func NewRootCommand(stdout, stderr io.Writer) *cobra.Command {
 	opts := &options{}
 	cmd := &cobra.Command{
 		Use:           "contextq",
+		Version:       executableVersion(),
 		Short:         "Coordinate local agent work queues",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -54,7 +71,7 @@ func NewRootCommand(stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return mcpserver.New(st).Run(cmd.Context(), &mcp.StdioTransport{})
+			return mcpserver.New(st, cmd.Root().Version).Run(cmd.Context(), &mcp.StdioTransport{})
 		},
 	})
 	return cmd

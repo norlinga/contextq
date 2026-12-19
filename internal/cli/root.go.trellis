@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-12-18
+@reviewed: 2026-12-19
 @allow-many-consumes: "Root command is the application edge that wires command groups, backend construction, and one-shot error routing."
 
 Feature: CLI Root Command
@@ -22,6 +22,7 @@ Feature: CLI Root Command
     - cli.writeError
 
   Invariants:
+    - The CLI and MCP server MUST report the same executable version
     - The mcp command MUST share CLI storage discovery and reserve stdout for the protocol
     - Root execution MUST register queue and item command groups
     - Root execution MUST route errors through CLI output formatting exactly once
