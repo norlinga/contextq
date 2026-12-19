@@ -29,7 +29,7 @@ These are the only allowed changes. A final state (`DONE`, `FAILED` or `CANCELED
 
 ContextQ rejects a key if an `AVAILABLE` attempt for that key already exists in the queue. It permits a new push while an earlier attempt is `CLAIMED`. To avoid overlapping work, wait for all earlier attempts for that key to finish.
 
-The MCP tool `item_push_many` accepts a nonempty array of distinct keys. The store checks the input and existing available items before it appends the batch. A validation failure adds no items. A crash or disk error can interrupt a write. Inspect the journal through the item tools before retrying.
+The [input limits](mcp.md#enqueue-work-safely) apply to both the CLI and MCP. The MCP tool `item_push_many` accepts a nonempty array of distinct keys. The store checks the input and existing available items before it appends the batch. A validation failure adds no items. A crash or disk error can interrupt a write. Inspect the journal through the item tools before retrying.
 
 ### Pop
 
@@ -89,10 +89,13 @@ queues/
   <queue-id>/
     queue.json
     events.jsonl
-    lock
+locks/
+  <queue-id>.lock
 ```
 
-`queue.json` holds queue metadata. The store derives counts and item states from `events.jsonl`. It takes a shared lock to read the journal and an exclusive lock to change it. Writers flush events before releasing the lock. Queue metadata updates use a temporary file and rename.
+Lock files remain after queue deletion so waiting operations continue to use the same lock. After acquiring it, the store checks that the queue still exists. If deletion won the lock, a pending operation returns `queue_not_found`. Leave lock files in place while any client is running.
+
+`queue.json` holds queue metadata. The store derives counts and item states from `events.jsonl`. It takes a shared lock to read the journal and an exclusive lock to change it. Writers flush events before releasing the lock. Queue metadata updates use a temporary file and rename. The store flushes the file before renaming it. On Windows it skips the directory flush after a rename or journal creation because the directory handle lacks write access.
 
 The journal contains one JSON object per line. The first event is `QUEUE_CREATED`. Item events are `ITEM_PUSHED`, `ITEM_CLAIMED`, `ITEM_DONE`, `ITEM_FAILED` and `ITEM_CANCELED`. Each item event includes the resulting state. The latest event for an item ID determines its state. Claim metadata can include `worker` and `request_id`. Outcome metadata can include `note`.
 

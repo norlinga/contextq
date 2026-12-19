@@ -4,6 +4,8 @@ The **MCP server** lets an agent read queues, claim tasks, and report results. T
 
 [Install the plugin and try two files](../README.md#install-the-plugin) if you use Claude Code or Codex. For a different client or an explicit storage path, [configure MCP directly](#connect-an-mcp-client). Choose one setup per client to avoid duplicate tools.
 
+**Upgrading an existing installation?** Stop all MCP servers and CLI workers that share the storage root before switching binaries. Older releases lock a file inside each queue. The new release uses a separate `locks/` directory, so old and new processes cannot coordinate safely. Upgrade every worker, then restart the clients. Existing queues need no conversion.
+
 ## What to ask your agent
 
 | Skill | Example request |
@@ -51,6 +53,7 @@ Restart the client. Ask it to call `queue_list`. Compare the queue IDs with `con
 | The executable has no `mcp` command | Run `contextq mcp --help`. An older copy may come first on PATH. Rebuild from the checkout and restart the host. |
 | The server waits when you run `contextq mcp` | It expects protocol messages from a client. Press Ctrl+C and let the client start it. |
 | No tools appear | Check the plugin list, project trust, and host permissions. Restart the session. Claude Code can show the plugin inventory with `claude plugin details contextq@contextq-local`. |
+| Windows reports access denied during a write | Check that the host runs the updated executable and can write to the storage root. Older builds could report a directory sync error after writing data. Inspect the queue before retrying. |
 | The agent sees a different queue list | Check where the host starts the server. Use an explicit config path if the server starts outside the project. Restart after any config change. |
 | No work is available but the queue has unfinished items | Inspect `item_list` with `state` set to `CLAIMED`. Follow the [recovery steps](cli.md#recover-interrupted-work) if a worker stopped. |
 
@@ -83,6 +86,21 @@ Tools return structured JSON and text. Use the queue UUID as `queue` to avoid am
 | `item_update` | queue, key, item_id, state, [note] | Updated item |
 | `item_history` | queue, key | Events for all attempts |
 
+### Enqueue work safely
+
+An `AVAILABLE` attempt blocks another push of the same key. A `CLAIMED` attempt allows another push, so two workers could end up processing the same file. For a retry, wait until the earlier attempt finishes or explicitly cancel it by ID after confirming the worker has stopped.
+
+The CLI and MCP tools count UTF-8 bytes before JSON escaping. A multibyte character can use several bytes.
+
+| Input | Maximum bytes |
+|---|---:|
+| New key in `item_push` or each entry in `item_push_many` | 8,192 |
+| `worker` in `item_pop` | 1,024 |
+| `request_id` in `item_pop` | 1,024 |
+| `note` in `item_update` | 2,048 |
+
+An oversized key rejects the entire batch before any item is added. You can still claim and finish older items with longer keys. Keep detailed output in a file and put its path in the note.
+
 ### Claim and complete one item
 
 Read `queue_read` before each claim. Call `item_pop` with a fresh request ID.
@@ -106,6 +124,8 @@ Use the returned `key` to select the file. Copy the returned **item** `id` into 
 Use `FAILED` if the work fails or `CANCELED` if you intentionally stop it. Include the reason in `note`.
 
 ### Handle a lost response
+
+Canceling a request stops it from waiting for a queue lock. A write that already started may have completed. If you missed the response, check what happened before issuing another mutation.
 
 - **Pop** — Repeat the same queue ID, worker and request ID. A recorded claim returns the same item while active. After completion it returns `no_active_lifecycle`. Without a request ID, inspect outstanding claims before trying again.
 - **Update** — Check `item_history` for the original item ID. A later attempt for the same file has a different ID.
