@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "contextq": {
+      "command": "contextq",
+      "args": ["mcp"]
+    }
+  }
+}

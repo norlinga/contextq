@@ -44,7 +44,8 @@ func newItemPushCommand(opts *options, stdout io.Writer) *cobra.Command {
 }
 
 func newItemPopCommand(opts *options, stdout io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var worker, requestID string
+	cmd := &cobra.Command{
 		Use:   "pop <queue>",
 		Short: "Claim the next available item",
 		Args:  cobra.ExactArgs(1),
@@ -53,13 +54,16 @@ func newItemPopCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			item, err := st.PopItem(cmd.Context(), store.QueueRef(args[0]))
+			item, err := st.PopAs(cmd.Context(), store.QueueRef(args[0]), worker, requestID)
 			if err != nil {
 				return err
 			}
 			return writeItem(stdout, opts.jsonOutput, item)
 		},
 	}
+	cmd.Flags().StringVar(&worker, "worker", "", "worker label recorded on the claim")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "unique pop request ID to reuse only when retrying this claim")
+	return cmd
 }
 
 func newItemListCommand(opts *options, stdout io.Writer) *cobra.Command {
@@ -123,7 +127,8 @@ func newItemReadCommand(opts *options, stdout io.Writer) *cobra.Command {
 }
 
 func newItemUpdateCommand(opts *options, stdout io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var itemID, note string
+	cmd := &cobra.Command{
 		Use:   "update <queue> <key> <state>",
 		Short: "Update the active lifecycle state for a key",
 		Args:  cobra.ExactArgs(3),
@@ -136,13 +141,24 @@ func newItemUpdateCommand(opts *options, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			item, err := st.UpdateItemState(cmd.Context(), store.QueueRef(args[0]), args[1], state)
+			var item domain.Item
+			if cmd.Flags().Changed("item-id") {
+				item, err = st.UpdateByID(cmd.Context(), store.QueueRef(args[0]), args[1], itemID, state, note)
+			} else {
+				if note != "" {
+					return fmt.Errorf("--note requires --item-id")
+				}
+				item, err = st.UpdateItemState(cmd.Context(), store.QueueRef(args[0]), args[1], state)
+			}
 			if err != nil {
 				return err
 			}
 			return writeItem(stdout, opts.jsonOutput, item)
 		},
 	}
+	cmd.Flags().StringVar(&itemID, "item-id", "", "target only this lifecycle ID")
+	cmd.Flags().StringVar(&note, "note", "", "outcome note (requires --item-id)")
+	return cmd
 }
 
 func newItemHistoryCommand(opts *options, stdout io.Writer) *cobra.Command {

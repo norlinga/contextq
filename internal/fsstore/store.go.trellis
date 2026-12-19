@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-21
+@reviewed: 2026-12-18
 @allow-many-consumes: "Filesystem backend adapter binds the storage contract, domain model, and transition rules into one persistence implementation."
 
 Feature: Filesystem Journal Store
@@ -27,6 +27,8 @@ Feature: Filesystem Journal Store
     - domain.ValidTransition
 
   Invariants:
+    - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
+    - Journal order MUST determine FIFO even when timestamps tie and updates by ID MUST match the requested lifecycle
     - Mutating operations MUST hold the target queue lock while deriving state and appending events
     - The append-only journal MUST remain the source of truth for item lifecycle state
     - Duplicate pushes MUST be rejected while the same key has an 'AVAILABLE' lifecycle in the same queue

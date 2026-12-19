@@ -1,0 +1,12 @@
+{
+  "name": "contextq-local",
+  "interface": {"displayName": "ContextQ"},
+  "plugins": [
+    {
+      "name": "contextq",
+      "source": {"source": "local", "path": "./plugins/contextq"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-21
+@reviewed: 2026-12-18
 @allow-many-consumes: "Storage boundary exports a backend-independent interface over the domain model types it returns and accepts."
 
 Feature: Storage Contract
@@ -13,6 +13,7 @@ Feature: Storage Contract
     - store.CreateQueueInput
     - store.ListItemsFilter
     - store.ExpectedErrors
+    - store.ErrorCode
 
   Consumes:
     - domain.Queue
@@ -23,6 +24,8 @@ Feature: Storage Contract
     - domain.ItemState
 
   Invariants:
+    - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
+    - Batch pushes MUST validate before writing and exact updates MUST select only the specified item ID and key
     - Store methods MUST expose domain operations rather than raw filesystem or SQL primitives
     - Mutating item methods MUST resolve key-based operations to a concrete item lifecycle internally
     - Implementations MUST preserve deterministic errors for expected v1 failure cases

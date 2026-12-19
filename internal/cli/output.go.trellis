@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-12-18
 
 Feature: CLI Output Formatting
   "Formats command data and errors for human-readable and JSON CLI output."
@@ -14,9 +14,10 @@ Feature: CLI Output Formatting
 
   Consumes:
     - domain.Item
-    - store.ExpectedErrors
+    - store.ErrorCode
 
   Invariants:
+    - Error codes MUST use the shared storage mapping
     - Data emitted while '--json' is set MUST be valid JSON
     - Errors emitted while '--json' is set MUST include a stable machine-readable 'code'
     - Human-readable errors MUST remain compact and deterministic

@@ -1,0 +1,36 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-18
+@reviewed: 2026-12-18
+
+Feature: Local MCP tools
+  "Exposes typed queue operations over a server bound to one store."
+
+  Provides:
+    - mcpserver.New
+
+  Consumes:
+    - store.Store
+    - store.ErrorCode
+    - domain.ItemState
+
+  Invariants:
+    - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
+    - Tool calls MUST use the store selected at startup
+    - Updates MUST target the exact item ID returned by pop
+    - Queue deletion MUST require explicit force
+    - Expected failures MUST include a stable error code
+
+  OutOfScope:
+    - Launching subagents
+    - Network listeners
+
+  Scenario (happy-path): Worker completes an item
+    Given an available item
+    When a worker pops it and updates the returned ID
+    Then the outcome is visible to CLI readers
+
+  Scenario (negative): Stale worker
+    Given a terminal item whose key has been enqueued again
+    When a worker submits the old ID
+    Then the new item remains unchanged

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`contextq` is a local CLI for lightweight agent coordination.
+`contextq` provides a local CLI and [stdio MCP server](mcp.md) for lightweight agent coordination.
 
 It provides:
 
@@ -132,7 +132,7 @@ This preserves the rule that the same key cannot be concurrently available multi
 2. atomically transition it to `CLAIMED`
 3. return the claimed item
 
-This must happen in one storage transaction or one locked critical section.
+This must happen in one storage transaction or one locked critical section. Journal insertion order defines FIFO, including simultaneous timestamps in a batch. A successful claim can carry optional worker and request identifiers for safe retries as described in the [MCP reference](mcp.md).
 
 ### Update Semantics
 
@@ -143,7 +143,7 @@ Because a key may have multiple lifecycles, the implementation should define one
 - `update <queue> <item-id> <STATE>` updates a specific lifecycle directly
 - `update <queue> <key> <STATE>` updates the most recent active lifecycle for that key
 
-For v1 CLI ergonomics, the second form is acceptable, but the internal API should always resolve it to a concrete `item_id`.
+The CLI uses the key form by default. Adding `--item-id <id>` requires that exact lifecycle to be active for the key. MCP requires both key and ID. Both paths resolve the lifecycle under the queue lock.
 
 ## CLI
 

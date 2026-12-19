@@ -7,6 +7,8 @@ description: Use when coordinating local multi-agent work with contextq queues, 
 
 `contextq` is an AI-agent-facing local coordination tool. Use it when multiple agents or scripts need to share work state through named queues, FIFO `item pop`, and durable item history.
 
+For MCP clients, use the [plugin skills](plugins/contextq/skills) and [tool reference](docs/mcp.md). MCP item_update requires the exact item_id. The CLI supports the same safeguard with --item-id.
+
 ## Core Rules
 
 - **Take work only with `item pop`.** This is the only way to move an item from `AVAILABLE` to `CLAIMED`. Do not choose a key from `item list`, `item read`, or `queue read` counts and treat it as yours until `pop` succeeds.
@@ -92,7 +94,7 @@ contextq queue read refactor
 **Take work** — claim the oldest available item atomically (only path to `CLAIMED`):
 
 ```sh
-contextq item pop refactor
+contextq --json item pop refactor
 ```
 
 Read the latest lifecycle for a key (debugging or after `pop` — not a substitute for `pop`):
@@ -110,12 +112,12 @@ contextq item list refactor --key internal/cli/root.go
 contextq item list refactor --limit 10
 ```
 
-Update the active lifecycle for the key you **popped** (terminal states only):
+Save the returned id as `ID` and update the exact lifecycle you **popped**. Choose one outcome.
 
 ```sh
-contextq item update refactor internal/cli/root.go DONE
-contextq item update refactor internal/cli/root.go FAILED
-contextq item update refactor internal/cli/root.go CANCELED
+contextq item update refactor internal/cli/root.go DONE --item-id "$ID"
+contextq item update refactor internal/cli/root.go FAILED --item-id "$ID" --note "Validation failed"
+contextq item update refactor internal/cli/root.go CANCELED --item-id "$ID"
 ```
 
 Inspect all lifecycle events for a key:
@@ -132,8 +134,8 @@ contextq item history refactor internal/cli/root.go
 4. Run `contextq queue read <queue>` again immediately before `pop` (refresh context, not to pick a key).
 5. Run `contextq item pop <queue>` — **only** way to take work; work on the returned `key`.
 6. Do the work for the returned key.
-7. Run `contextq item update <queue> <key> DONE` when complete.
-8. If blocked or unsuccessful, update the key to `FAILED` or `CANCELED` and leave useful notes in your final message or external task system.
+7. Run `contextq item update <queue> <key> DONE --item-id <id>` when complete.
+8. If blocked or unsuccessful, update the key to `FAILED` or `CANCELED` and leave useful notes in your final message or with `--note` and `--item-id`.
 
 ## State Semantics
 

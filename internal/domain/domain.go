@@ -95,6 +95,9 @@ type QueueDetails struct {
 // Item is a single enqueue lifecycle. The same key may have multiple Items
 // over the lifetime of a queue; each Item has its own ID.
 type Item struct {
+	RequestID string    `json:"request_id,omitempty"`
+	Worker    string    `json:"worker,omitempty"`
+	Note      string    `json:"note,omitempty"`
 	ID        string    `json:"id"`
 	QueueID   string    `json:"queue_id"`
 	Key       string    `json:"key"`

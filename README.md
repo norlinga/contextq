@@ -1,17 +1,48 @@
 # contextq
 
-**`contextq` is an agent-native local job queue exposed as a CLI, backed by a per-queue append-only event journal — the minimal viable coordination primitive for multiple AI agents sharing work on the same body of code.**
+**`contextq` is an agent-native local job queue for multiple agents working in one project. The CLI and local MCP server share the same append-only event journal.**
 
 It provides named queues with required agent-facing context, FIFO work distribution over string keys, and durable event history using an inspectable local filesystem backend.
 
 The v1 behavior is specified in [docs/v1-spec.md](docs/v1-spec.md). This repository is Trellis-aware: source files have `.trellis` sidecars that define their contracts.
 
-`contextq` is especially suited to agentic workflows. Agents working in a project should install or reference the canonical [contextq agent skill](AGENT_SKILL.md) so they know how to create and read queues, claim work safely, update item state, and coordinate with other agents.
+`contextq` is especially suited to agentic workflows. CLI-only agents can reference the [contextq agent skill](AGENT_SKILL.md) so they know how to create and read queues, claim work safely, update item state, and coordinate with other agents.
+
+## Use with a coding agent
+
+Build from this checkout with Go 1.25 or newer. Install in a directory on your agent’s PATH.
+
+```sh
+make install
+contextq mcp --help
+```
+
+Install the plugin from the repository root for your preferred host.
+
+**Claude Code**
+
+```sh
+claude plugin marketplace add "$PWD"
+claude plugin install contextq@contextq-local
+```
+
+**Codex**
+
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add contextq@contextq-local
+```
+
+Start a new session in the target project. Try asking the agent to “Use ContextQ to list the queues in this project and summarize outstanding claims.” The plugin includes queue management, worker and orchestration skills. Other MCP clients can launch `contextq mcp` directly.
+
+See [local MCP setup and tool reference](docs/mcp.md) for project selection, recovery, and verification.
 
 ## Status
 
 Implemented:
 
+- Local stdio MCP server with 11 typed tools and Claude Code and Codex plugins
+- Batch enqueue, worker labels, replay of successful pop requests, exact updates and outcome notes
 - Queue commands: `list`, `create`, `read`, `destroy -f`
 - Item commands: `push`, `pop`, `list`, `read`, `update`, `history`
 - Default filesystem storage under `./contextq/`
@@ -22,7 +53,7 @@ Implemented:
 Deferred beyond v1:
 
 - Different storage backends
-- Advanced `item_id` operations
+- Automatic claim expiry and renewal
 - Remote or daemon mode
 
 ## Install
@@ -62,8 +93,8 @@ contextq queue create "Work on files with care" --name work
 Push and claim work:
 
 ```sh
-contextq item pop work
 contextq item push work pkg/foo.go
+contextq item pop work
 ```
 
 Complete or fail the claimed key:
@@ -112,6 +143,8 @@ contextq --root .contextq-data queue list
 
 - `cmd/contextq/`: CLI entry point
 - `internal/cli/`: Cobra command wiring, config discovery, and output formatting
+- `internal/mcpserver/`: typed MCP tools bound to one store
+- `plugins/contextq/`: Claude Code and Codex manifests, MCP launch configuration and skills
 - `internal/domain/`: queue and item domain types
 - `internal/store/`: storage interface and shared storage errors
 - `internal/fsstore/`: local filesystem backend
@@ -179,7 +212,7 @@ Not tracked:
 
 - Built binaries under `bin/`
 - Local runtime data such as `contextq/` or `.contextq-data/`
-- Personal agent instructions such as `AGENTS.md`, `CLAUDE.md`, and `.agents/`
+- Personal agent instructions such as `AGENTS.md`, `CLAUDE.md`, and private files under `.agents/` (the plugin catalog is tracked)
 - Working notes such as `docs/trellis-observations.md`
 
 ## Maintainer

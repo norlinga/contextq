@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -401,5 +402,39 @@ func TestConcurrentPopClaimsEachItemOnce(t *testing.T) {
 	}
 	if details.Summary.Claimed != workers || details.Summary.Available != 0 {
 		t.Fatalf("summary = %+v, want claimed=%d available=0", details.Summary, workers)
+	}
+}
+
+func TestBatchValidationPreservesJournal(t *testing.T) {
+	ctx := t.Context()
+	s := New(t.TempDir())
+	q, err := s.CreateQueue(ctx, store.CreateQueueInput{Context: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := store.QueueRef(q.ID)
+	for _, keys := range [][]string{nil, {"a", "a"}, {"a", " "}, {"a", strings.Repeat("x", 65536)}} {
+		if _, err := s.PushMany(ctx, ref, keys); err == nil {
+			t.Fatal("accepted invalid batch")
+		}
+	}
+	if _, err := s.PushItem(ctx, ref, "valid"); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.PopItem(ctx, ref)
+	if err != nil || item.Key != "valid" {
+		t.Fatal(item, err)
+	}
+}
+
+func TestQueueNamesAreNeverPaths(t *testing.T) {
+	root := t.TempDir()
+	s := New(root)
+	q, err := s.CreateQueue(t.Context(), store.CreateQueueInput{Context: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetQueue(t.Context(), store.QueueRef("../queues/"+q.ID)); !errors.Is(err, store.ErrQueueNotFound) {
+		t.Fatal(err)
 	}
 }

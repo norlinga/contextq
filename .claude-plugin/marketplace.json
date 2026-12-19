@@ -1,0 +1,12 @@
+{
+  "name": "contextq-local",
+  "metadata": {"description": "Local FIFO coordination for coding agents."},
+  "owner": {"name": "norlinga"},
+  "plugins": [
+    {
+      "name": "contextq",
+      "source": "./plugins/contextq",
+      "description": "Coordinate local agents through durable FIFO work queues."
+    }
+  ]
+}

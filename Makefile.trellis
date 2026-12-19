@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-12-18
 
 Feature: Developer Validation Targets
   "Provides repeatable local validation commands for tests, vet, and Trellis lint."
@@ -15,6 +15,7 @@ Feature: Developer Validation Targets
     - MakeTarget:trellis-lint
 
   Invariants:
+    - The validation suite MUST include MCP tests and sidecars
     - The 'check' target MUST run Go tests, Go vet, and Trellis lint
     - The 'build' target MUST compile the contextq CLI binary
     - The 'build' target MUST NOT require VCS metadata to be present

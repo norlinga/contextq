@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/norlinga/contextq/internal/fsstore"
+	"github.com/norlinga/contextq/internal/mcpserver"
 	"github.com/norlinga/contextq/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -43,6 +45,18 @@ func NewRootCommand(stdout, stderr io.Writer) *cobra.Command {
 
 	cmd.AddCommand(newQueueCommand(opts, stdout))
 	cmd.AddCommand(newItemCommand(opts, stdout))
+	cmd.AddCommand(&cobra.Command{
+		Use:   "mcp",
+		Short: "Serve ContextQ tools over MCP on stdin and stdout",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st, err := openStore(opts)
+			if err != nil {
+				return err
+			}
+			return mcpserver.New(st).Run(cmd.Context(), &mcp.StdioTransport{})
+		},
+	})
 	return cmd
 }
 

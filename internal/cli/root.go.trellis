@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-12-18
 @allow-many-consumes: "Root command is the application edge that wires command groups, backend construction, and one-shot error routing."
 
 Feature: CLI Root Command
@@ -15,12 +15,14 @@ Feature: CLI Root Command
     - cobra.Command
     - fsstore.New
     - store.Store
+    - mcpserver.New
     - cli.newQueueCommand
     - cli.newItemCommand
     - cli.storageRoot(rootOverride, configPath) -> string | error
     - cli.writeError
 
   Invariants:
+    - The mcp command MUST share CLI storage discovery and reserve stdout for the protocol
     - Root execution MUST register queue and item command groups
     - Root execution MUST route errors through CLI output formatting exactly once
     - Store construction MUST remain behind the backend-neutral storage interface

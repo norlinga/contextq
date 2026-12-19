@@ -106,7 +106,7 @@ func (s *Store) ListQueues(ctx context.Context) ([]domain.Queue, error) {
 		return nil, err
 	}
 
-	var queues []domain.Queue
+	queues := []domain.Queue{}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -165,54 +165,72 @@ func (s *Store) DestroyQueue(ctx context.Context, ref store.QueueRef) error {
 }
 
 func (s *Store) PushItem(ctx context.Context, ref store.QueueRef, key string) (domain.Item, error) {
-	if err := ctx.Err(); err != nil {
+	items, err := s.PushMany(ctx, ref, []string{key})
+	if err != nil {
 		return domain.Item{}, err
 	}
-	if strings.TrimSpace(key) == "" {
-		return domain.Item{}, fmt.Errorf("item key is required")
+	return items[0], nil
+}
+
+// PushMany validates the entire batch under one lock before appending in input order.
+func (s *Store) PushMany(ctx context.Context, ref store.QueueRef, keys []string) ([]domain.Item, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("keys are required")
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if strings.TrimSpace(key) == "" {
+			return nil, fmt.Errorf("item key is required")
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("%w: %s", store.ErrDuplicateAvailableKey, key)
+		}
+		seen[key] = true
 	}
 	q, err := s.resolveQueue(ctx, ref)
 	if err != nil {
-		return domain.Item{}, err
+		return nil, err
 	}
-
-	dir := s.queueDir(q.ID)
-	unlock, err := lockFile(filepath.Join(dir, "lock"))
+	unlock, err := lockFile(filepath.Join(s.queueDir(q.ID), "lock"))
 	if err != nil {
-		return domain.Item{}, err
+		return nil, err
 	}
 	defer unlock()
-
 	events, err := readEvents(s.eventsPath(q.ID))
 	if err != nil {
-		return domain.Item{}, err
+		return nil, err
 	}
 	for _, item := range materializeItems(q.ID, events) {
-		if item.Key == key && item.State == domain.ItemStateAvailable {
-			return domain.Item{}, store.ErrDuplicateAvailableKey
+		if seen[item.Key] && item.State == domain.ItemStateAvailable {
+			return nil, store.ErrDuplicateAvailableKey
 		}
 	}
-
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	now := s.now()
-	item := domain.Item{
-		ID:        uuid.NewString(),
-		QueueID:   q.ID,
-		Key:       key,
-		State:     domain.ItemStateAvailable,
-		CreatedAt: now,
-		UpdatedAt: now,
+	items := make([]domain.Item, len(keys))
+	batch := make([]domain.ItemEvent, len(keys))
+	for i, key := range keys {
+		id := uuid.NewString()
+		items[i] = domain.Item{ID: id, QueueID: q.ID, Key: key, State: domain.ItemStateAvailable, CreatedAt: now, UpdatedAt: now}
+		batch[i] = itemEvent(q.ID, id, key, domain.EventTypeItemPushed, domain.ItemStateAvailable, now)
 	}
-	event := itemEvent(q.ID, item.ID, key, domain.EventTypeItemPushed, domain.ItemStateAvailable, now)
-	if err := appendEvent(s.eventsPath(q.ID), event); err != nil {
-		return domain.Item{}, err
+	if err := appendEvent(s.eventsPath(q.ID), batch...); err != nil {
+		return nil, err
 	}
-	if err := s.touchQueue(q, now); err != nil {
-		return domain.Item{}, err
-	}
-	return item, nil
+	return items, s.touchQueue(q, now)
 }
 
 func (s *Store) PopItem(ctx context.Context, ref store.QueueRef) (domain.Item, error) {
+	return s.PopAs(ctx, ref, "", "")
+}
+
+// PopAs records a descriptive worker label, never an authorization credential.
+func (s *Store) PopAs(ctx context.Context, ref store.QueueRef, worker, requestID string) (domain.Item, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.Item{}, err
 	}
@@ -233,15 +251,34 @@ func (s *Store) PopItem(ctx context.Context, ref store.QueueRef) (domain.Item, e
 		return domain.Item{}, err
 	}
 	items := materializeItems(q.ID, events)
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].CreatedAt.Before(items[j].CreatedAt)
-	})
+	// Check prior success under the same lock as claiming, including after restart.
+	if requestID != "" {
+		for _, item := range items {
+			if item.RequestID == requestID && item.Worker == worker {
+				if item.State.Terminal() {
+					return domain.Item{}, store.ErrNoActiveLifecycle
+				}
+				return item, nil
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return domain.Item{}, err
+	}
 	for _, item := range items {
 		if item.State != domain.ItemStateAvailable {
 			continue
 		}
 		now := s.now()
 		event := itemEvent(q.ID, item.ID, item.Key, domain.EventTypeItemClaimed, domain.ItemStateClaimed, now)
+		if requestID != "" {
+			event.Metadata["request_id"] = requestID
+			item.RequestID = requestID
+		}
+		if worker != "" {
+			event.Metadata["worker"] = worker
+			item.Worker = worker
+		}
 		if err := appendEvent(s.eventsPath(q.ID), event); err != nil {
 			return domain.Item{}, err
 		}
@@ -273,9 +310,6 @@ func (s *Store) ListItems(ctx context.Context, ref store.QueueRef, filter store.
 		return nil, err
 	}
 	items := materializeItems(q.ID, events)
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].CreatedAt.Before(items[j].CreatedAt)
-	})
 
 	out := []domain.Item{}
 	for _, item := range items {
@@ -309,9 +343,6 @@ func (s *Store) GetItem(ctx context.Context, ref store.QueueRef, key string) (do
 	if len(lifecycles) == 0 {
 		return domain.ItemDetails{}, store.ErrNoActiveLifecycle
 	}
-	sort.SliceStable(lifecycles, func(i, j int) bool {
-		return lifecycles[i].CreatedAt.Before(lifecycles[j].CreatedAt)
-	})
 	return domain.ItemDetails{
 		Current:    lifecycles[len(lifecycles)-1],
 		Lifecycles: lifecycles,
@@ -320,6 +351,18 @@ func (s *Store) GetItem(ctx context.Context, ref store.QueueRef, key string) (do
 }
 
 func (s *Store) UpdateItemState(ctx context.Context, ref store.QueueRef, key string, nextState domain.ItemState) (domain.Item, error) {
+	return s.update(ctx, ref, key, "", nextState, "")
+}
+
+// UpdateByID never falls back to a different lifecycle for the same key.
+func (s *Store) UpdateByID(ctx context.Context, ref store.QueueRef, key, id string, state domain.ItemState, note string) (domain.Item, error) {
+	if id == "" {
+		return domain.Item{}, store.ErrNoActiveLifecycle
+	}
+	return s.update(ctx, ref, key, id, state, note)
+}
+
+func (s *Store) update(ctx context.Context, ref store.QueueRef, key, id string, nextState domain.ItemState, note string) (domain.Item, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.Item{}, err
 	}
@@ -342,7 +385,7 @@ func (s *Store) UpdateItemState(ctx context.Context, ref store.QueueRef, key str
 	if err != nil {
 		return domain.Item{}, err
 	}
-	active, ok := mostRecentActiveLifecycle(q.ID, events, key)
+	active, ok := mostRecentActiveLifecycle(q.ID, events, key, id)
 	if !ok {
 		return domain.Item{}, store.ErrNoActiveLifecycle
 	}
@@ -352,6 +395,10 @@ func (s *Store) UpdateItemState(ctx context.Context, ref store.QueueRef, key str
 
 	now := s.now()
 	event := itemEvent(q.ID, active.ID, key, eventTypeForState(nextState), nextState, now)
+	if note != "" {
+		event.Metadata["note"] = note
+		active.Note = note
+	}
 	if err := appendEvent(s.eventsPath(q.ID), event); err != nil {
 		return domain.Item{}, err
 	}
@@ -393,12 +440,13 @@ func (s *Store) resolveQueue(ctx context.Context, ref store.QueueRef) (domain.Qu
 	if string(ref) == "" {
 		return domain.Queue{}, store.ErrQueueNotFound
 	}
-	if q, err := readQueue(s.queuePath(string(ref))); err == nil {
-		return q, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return domain.Queue{}, err
+	if _, err := uuid.Parse(string(ref)); err == nil && len(ref) == 36 {
+		if q, err := readQueue(s.queuePath(string(ref))); err == nil {
+			return q, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return domain.Queue{}, err
+		}
 	}
-
 	queues, err := s.ListQueues(ctx)
 	if err != nil {
 		return domain.Queue{}, err
@@ -473,6 +521,9 @@ func readQueue(path string) (domain.Queue, error) {
 	if err := json.Unmarshal(data, &q); err != nil {
 		return domain.Queue{}, err
 	}
+	if _, err := uuid.Parse(q.ID); err != nil || q.ID != filepath.Base(filepath.Dir(path)) {
+		return domain.Queue{}, fmt.Errorf("invalid queue ID in metadata")
+	}
 	return q, nil
 }
 
@@ -508,7 +559,18 @@ func writeJSONFile(path string, v any) error {
 	return syncDir(dir)
 }
 
-func appendEvent(path string, event domain.ItemEvent) error {
+func appendEvent(path string, events ...domain.ItemEvent) error {
+	var data strings.Builder
+	encoder := json.NewEncoder(&data)
+	for _, event := range events {
+		start := data.Len()
+		if err := encoder.Encode(event); err != nil {
+			return err
+		}
+		if data.Len()-start >= bufio.MaxScanTokenSize {
+			return fmt.Errorf("event exceeds journal line limit")
+		}
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -526,11 +588,7 @@ func appendEvent(path string, event domain.ItemEvent) error {
 	}
 	defer f.Close()
 
-	data, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
+	if _, err := f.WriteString(data.String()); err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -599,32 +657,32 @@ func itemEvent(queueID, itemID, key string, typ domain.EventType, state domain.I
 }
 
 func materializeItems(queueID string, events []domain.ItemEvent) []domain.Item {
-	byID := make(map[string]domain.Item)
+	// First appearance is journal enqueue order, even for identical timestamps.
+	items := []domain.Item{}
+	indices := make(map[string]int)
 	for _, event := range events {
 		if event.QueueID != queueID || event.ItemID == "" {
 			continue
 		}
-		item := byID[event.ItemID]
-		if item.ID == "" {
-			item = domain.Item{
-				ID:        event.ItemID,
-				QueueID:   event.QueueID,
-				Key:       event.Key,
-				CreatedAt: event.CreatedAt,
-			}
+		i, ok := indices[event.ItemID]
+		if !ok {
+			i = len(items)
+			indices[event.ItemID] = i
+			items = append(items, domain.Item{ID: event.ItemID, QueueID: queueID, Key: event.Key, CreatedAt: event.CreatedAt})
 		}
+		item := &items[i]
 		item.State = event.State
 		item.UpdatedAt = event.CreatedAt
-		byID[event.ItemID] = item
+		if requestID, ok := event.Metadata["request_id"].(string); ok {
+			item.RequestID = requestID
+		}
+		if worker, ok := event.Metadata["worker"].(string); ok {
+			item.Worker = worker
+		}
+		if note, ok := event.Metadata["note"].(string); ok {
+			item.Note = note
+		}
 	}
-
-	items := make([]domain.Item, 0, len(byID))
-	for _, item := range byID {
-		items = append(items, item)
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].CreatedAt.Before(items[j].CreatedAt)
-	})
 	return items
 }
 
@@ -647,14 +705,11 @@ func summarize(items []domain.Item) domain.QueueSummary {
 	return summary
 }
 
-func mostRecentActiveLifecycle(queueID string, events []domain.ItemEvent, key string) (domain.Item, bool) {
+func mostRecentActiveLifecycle(queueID string, events []domain.ItemEvent, key, id string) (domain.Item, bool) {
 	items := materializeItems(queueID, events)
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].CreatedAt.Before(items[j].CreatedAt)
-	})
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
-		if item.Key == key && !item.State.Terminal() {
+		if item.Key == key && (id == "" || item.ID == id) && !item.State.Terminal() {
 			return item, true
 		}
 	}

@@ -3,6 +3,7 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 
 TRELLIS_SIDECARS := \
+	internal/mcpserver/server.go.trellis \
 	go.mod.trellis \
 	Makefile.trellis \
 	cmd/contextq/main.go.trellis \

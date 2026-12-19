@@ -7,7 +7,10 @@
 /contextq.config
 
 # Local agent/editor instructions and private workspace state
-/.agents/
+/.agents/*
+!/.agents/plugins/
+/.agents/plugins/*
+!/.agents/plugins/marketplace.json
 /AGENTS.md
 /CLAUDE.md
 

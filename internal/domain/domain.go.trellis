@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-17
+@reviewed: 2026-12-18
 
 Feature: Queue Domain Model
   "Defines queue, item, event, and state transition contracts for contextq."
@@ -17,6 +17,8 @@ Feature: Queue Domain Model
     - domain.ItemDetails
 
   Invariants:
+    - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
+    - Worker labels and outcome notes MUST be optional for legacy journal entries
     - An item in terminal state 'DONE', 'FAILED', or 'CANCELED' MUST NOT transition to another state
     - An item MUST transition from 'AVAILABLE' to 'CLAIMED' before it can become 'DONE' or 'FAILED'
     - Each enqueue lifecycle MUST have a distinct item identifier even when keys repeat

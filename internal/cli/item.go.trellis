@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-05-21
+@reviewed: 2026-12-18
 @allow-many-consumes: "Item command coordinator binds item subcommands to storage filters, queue references, item state parsing, and output helpers."
 
 Feature: Item CLI Commands
@@ -21,6 +21,7 @@ Feature: Item CLI Commands
     - cli.writeJSON
 
   Invariants:
+    - Pop MUST forward optional worker and request IDs and explicit item IDs MUST prevent key-only update fallback
     - Item update MUST validate requested states before calling storage
     - Item pop MUST return a claimed lifecycle, not merely inspect the next key
     - Item list filters MUST pass state, key, and limit constraints through to storage

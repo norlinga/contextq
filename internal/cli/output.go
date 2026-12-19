@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 
@@ -23,26 +22,7 @@ func writeError(w io.Writer, err error, asJSON bool) error {
 	return writeErr
 }
 
-func errorCode(err error) string {
-	switch {
-	case errors.Is(err, store.ErrQueueNotFound):
-		return "queue_not_found"
-	case errors.Is(err, store.ErrQueueNameAmbiguous):
-		return "queue_name_ambiguous"
-	case errors.Is(err, store.ErrDuplicateAvailableKey):
-		return "duplicate_available_key"
-	case errors.Is(err, store.ErrNoAvailableItems):
-		return "no_available_items"
-	case errors.Is(err, store.ErrInvalidStateTransition):
-		return "invalid_state_transition"
-	case errors.Is(err, store.ErrNoActiveLifecycle):
-		return "no_active_lifecycle"
-	case errors.Is(err, store.ErrForceRequired):
-		return "force_required"
-	default:
-		return "error"
-	}
-}
+func errorCode(err error) string { return store.ErrorCode(err) }
 
 func writeItem(w io.Writer, asJSON bool, item domain.Item) error {
 	if asJSON {
