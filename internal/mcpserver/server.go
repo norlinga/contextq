@@ -3,6 +3,8 @@ package mcpserver
 
 import (
 	"context"
+	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,37 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/norlinga/contextq/internal/domain"
 	"github.com/norlinga/contextq/internal/store"
+)
+
+//go:embed assets/icon-48.png
+var embeddedIcon48PNG []byte
+
+const (
+	websiteURL  = "https://contextq.longship.dev/"
+	iconBaseURL = "https://contextq.longship.dev/assets/icons/"
+)
+
+var (
+	embeddedPNG48Icon = mcp.Icon{
+		Source:   "data:image/png;base64," + base64.StdEncoding.EncodeToString(embeddedIcon48PNG),
+		MIMEType: "image/png",
+		Sizes:    []string{"48x48"},
+	}
+	serverIcons = []mcp.Icon{
+		embeddedPNG48Icon,
+		{Source: iconBaseURL + "icon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
+		{Source: iconBaseURL + "icon-48.png", MIMEType: "image/png", Sizes: []string{"48x48"}},
+		{Source: iconBaseURL + "icon-128.png", MIMEType: "image/png", Sizes: []string{"128x128"}},
+		{Source: iconBaseURL + "icon-256.png", MIMEType: "image/png", Sizes: []string{"256x256"}},
+		{Source: iconBaseURL + "icon-512.png", MIMEType: "image/png", Sizes: []string{"512x512"}},
+		{Source: iconBaseURL + "icon-48.webp", MIMEType: "image/webp", Sizes: []string{"48x48"}},
+		{Source: iconBaseURL + "icon-128.webp", MIMEType: "image/webp", Sizes: []string{"128x128"}},
+	}
+	toolIcons = []mcp.Icon{
+		embeddedPNG48Icon,
+		{Source: iconBaseURL + "icon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
+		{Source: iconBaseURL + "icon-48.png", MIMEType: "image/png", Sizes: []string{"48x48"}},
+	}
 )
 
 type queueInput struct {
@@ -67,7 +100,14 @@ type batchResult struct {
 
 // New binds every tool to one preconfigured store.
 func New(st store.Store, version string) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "contextq", Version: version}, &mcp.ServerOptions{
+	s := mcp.NewServer(&mcp.Implementation{
+		Name:        "contextq",
+		Title:       "ContextQ",
+		Description: "Coordinate local agents through durable FIFO work queues.",
+		Version:     version,
+		WebsiteURL:  websiteURL,
+		Icons:       serverIcons,
+	}, &mcp.ServerOptions{
 		Instructions: "Read queue context before each pop. Only item_pop claims work. Use the returned id as item_id for updates. Never retry a lost pop blindly. No available items may mean workers are still active.",
 	})
 	add(s, "queue_list", "Discover local queues and their UUIDs.", read, func(ctx context.Context, _ struct{}) (queues, error) {
@@ -150,9 +190,15 @@ func add[I, O any](s *mcp.Server, name, description string, mode access, fn func
 		}
 	}
 	destructive, open := mode == destroy, false
-	tool := &mcp.Tool{Name: name, Description: description, InputSchema: schema, Annotations: &mcp.ToolAnnotations{
-		ReadOnlyHint: mode == read, DestructiveHint: &destructive, OpenWorldHint: &open,
-	}}
+	tool := &mcp.Tool{
+		Name:        name,
+		Description: description,
+		InputSchema: schema,
+		Icons:       toolIcons,
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint: mode == read, DestructiveHint: &destructive, OpenWorldHint: &open,
+		},
+	}
 	mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in I) (*mcp.CallToolResult, O, error) {
 		out, err := fn(ctx, in)
 		if err == nil {

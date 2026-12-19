@@ -12,6 +12,9 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "ContextQ",
-    "shortDescription": "Share local work queues across agents."
+    "shortDescription": "Share local work queues across agents.",
+    "brandColor": "#35646E",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
   }
 }

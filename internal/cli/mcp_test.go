@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,9 +67,58 @@ func call(t *testing.T, s *mcp.ClientSession, name string, input args, wantCode 
 	return obj
 }
 
+func assertMCPIcons(t *testing.T, label string, icons []mcp.Icon, requireWebP bool) {
+	t.Helper()
+	if len(icons) == 0 {
+		t.Fatalf("%s: missing icons", label)
+	}
+	var hasDataPNG, hasHTTPSSVG, hasHTTPSPNG, hasHTTPSWebP bool
+	for _, icon := range icons {
+		if len(icon.Sizes) == 0 {
+			t.Fatalf("%s: icon %q missing sizes", label, icon.Source)
+		}
+		switch {
+		case strings.HasPrefix(icon.Source, "data:image/png;base64,"):
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(icon.Source, "data:image/png;base64,"))
+			if err != nil {
+				t.Fatalf("%s: invalid base64 png icon: %v", label, err)
+			}
+			cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("%s: invalid embedded png icon: %v", label, err)
+			}
+			if icon.MIMEType != "image/png" || cfg.Width != 48 || cfg.Height != 48 || icon.Sizes[0] != "48x48" {
+				t.Fatalf("%s: unexpected embedded png icon: %+v (%dx%d)", label, icon, cfg.Width, cfg.Height)
+			}
+			hasDataPNG = true
+		case strings.HasPrefix(icon.Source, "https://contextq.longship.dev/assets/icons/"):
+			switch icon.MIMEType {
+			case "image/svg+xml":
+				hasHTTPSSVG = true
+			case "image/png":
+				hasHTTPSPNG = true
+			case "image/webp":
+				hasHTTPSWebP = true
+			default:
+				t.Fatalf("%s: unexpected mime type %q for %q", label, icon.MIMEType, icon.Source)
+			}
+		default:
+			t.Fatalf("%s: unexpected icon source %q", label, icon.Source)
+		}
+	}
+	if !hasDataPNG || !hasHTTPSSVG || !hasHTTPSPNG || (requireWebP && !hasHTTPSWebP) {
+		t.Fatalf("%s: incomplete icon set (dataPNG=%v svg=%v png=%v webp=%v)", label, hasDataPNG, hasHTTPSSVG, hasHTTPSPNG, hasHTTPSWebP)
+	}
+}
+
 func TestMCPTools(t *testing.T) {
 	dir := t.TempDir()
 	s := connectMCP(t, dir)
+	info := s.InitializeResult().ServerInfo
+	if info == nil || info.Name != "contextq" || info.Title != "ContextQ" || info.WebsiteURL != "https://contextq.longship.dev/" {
+		t.Fatalf("unexpected serverInfo: %+v", info)
+	}
+	assertMCPIcons(t, "serverInfo", info.Icons, true)
 	tools, err := s.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +130,7 @@ func TestMCPTools(t *testing.T) {
 		if tool.OutputSchema == nil || tool.Annotations == nil || tool.InputSchema == nil {
 			t.Fatalf("missing schema or annotations: %s", tool.Name)
 		}
+		assertMCPIcons(t, "tool "+tool.Name, tool.Icons, false)
 	}
 	call(t, s, "queue_list", args{}, "")
 	call(t, s, "queue_create", args{"name": "jobs", "context": "test"}, "")

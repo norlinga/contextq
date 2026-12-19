@@ -16,6 +16,7 @@ Feature: Local MCP tools
 
   Invariants:
     - The CLI and MCP server MUST report the same executable version
+    - The MCP server and its tools MUST advertise valid ContextQ icons including an embedded PNG data URI and published HTTPS icons
     - Push descriptions MUST distinguish duplicate available keys from overlapping claims
     - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
     - Tool calls MUST use the store selected at startup
