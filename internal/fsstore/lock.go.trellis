@@ -1,0 +1,31 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+
+Feature: Queue locks
+  "Coordinates readers and writers across processes."
+
+  Provides:
+    - fsstore.Store.lock
+    - fsstore.Store.openQueue
+
+  Consumes:
+    - store.QueueRef
+    - fsstore.readQueue
+    - fsstore.Store.resolveQueueID
+
+  Invariants:
+    - Lock waits MUST respect cancellation
+    - Lock files MUST survive queue deletion
+    - Opening a queue MUST recheck metadata after acquiring the lock
+
+  Scenario (happy-path): Concurrent reads
+    Given a shared lock
+    When a second reader opens the queue
+    Then both readers can read the journal
+
+  Scenario (negative): Pending writer
+    Given a writer waiting behind destruction
+    When the queue is deleted
+    Then the writer fails without recreating the directory

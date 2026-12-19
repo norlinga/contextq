@@ -1,0 +1,31 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+
+Feature: Queue metadata files
+  "Locates queue files and replaces metadata atomically."
+
+  Provides:
+    - fsstore.readQueue
+    - fsstore.writeJSONFile
+    - fsstore.Store.queueDir
+    - fsstore.Store.queuePath
+    - fsstore.Store.eventsPath
+
+  Consumes:
+    - domain.Queue
+
+  Invariants:
+    - Metadata writes MUST sync the temporary file before rename and sync the parent directory afterward on supported platforms
+    - The stored UUID MUST match the queue directory
+
+  Scenario (happy-path): Metadata update
+    Given a queue with an updated timestamp
+    When metadata is saved
+    Then the replacement contains the new timestamp
+
+  Scenario (negative): Mismatched ID
+    Given metadata for another queue
+    When a caller reads the file
+    Then the read fails

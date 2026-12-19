@@ -1,0 +1,31 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+
+Feature: Event journal
+  "Encodes and reads ordered JSON lines."
+
+  Provides:
+    - fsstore.appendEvent
+    - fsstore.readEvents
+    - fsstore.itemEvent
+
+  Consumes:
+    - domain.ItemEvent
+    - domain.ItemState
+
+  Invariants:
+    - Accepted keys MUST leave space for claim and outcome metadata after JSON escaping
+    - Appends MUST flush the file and sync its directory on supported platforms when creating a journal
+    - Readers MUST preserve append order
+
+  Scenario (happy-path): Read events
+    Given two appended events
+    When a reader scans the journal
+    Then both events appear in append order
+
+  Scenario (negative): Oversized event
+    Given a batch containing an oversized encoded line
+    When the writer validates the batch
+    Then no events are appended

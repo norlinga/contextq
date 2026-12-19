@@ -15,7 +15,7 @@ Feature: Developer Validation Targets
     - MakeTarget:trellis-lint
 
   Invariants:
-    - The validation suite MUST include MCP tests and platform-specific storage sidecars
+    - The validation suite MUST include MCP tests and all filesystem storage sidecars
     - The 'check' target MUST run Go tests, Go vet, and Trellis lint
     - The 'build' target MUST compile the contextq CLI binary
     - The 'build' target MUST NOT require VCS metadata to be present

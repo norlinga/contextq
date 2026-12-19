@@ -1,0 +1,31 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+
+Feature: Item state from events
+  "Reconstructs lifecycles and queue counts in memory."
+
+  Provides:
+    - fsstore.materializeItems
+    - fsstore.summarize
+    - fsstore.mostRecentActiveLifecycle
+
+  Consumes:
+    - domain.Item
+    - domain.ItemEvent
+    - domain.ItemState
+
+  Invariants:
+    - Journal order MUST determine FIFO even when timestamps tie
+    - Active lifecycle lookup with an ID MUST match both key and ID
+
+  Scenario (happy-path): Repeated key
+    Given two pushes of a key with distinct IDs
+    When the events are replayed
+    Then two attempts appear in enqueue order
+
+  Scenario (negative): Stale ID
+    Given a completed attempt followed by a retry
+    When the old ID is requested
+    Then the retry is never selected

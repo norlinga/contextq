@@ -1,0 +1,37 @@
+@owner: ContextQMaintainers
+@stability: internal
+@since: 2026-12-19
+@reviewed: 2026-12-19
+@allow-many-consumes: "Queue operations bind the shared store types to locked metadata and journal summaries."
+
+Feature: Queue operations
+  "Creates, discovers, summarizes and destroys queues."
+
+  Provides:
+    - fsstore.Store.CreateQueue
+    - fsstore.Store.ListQueues
+    - fsstore.Store.GetQueue
+    - fsstore.Store.DestroyQueue
+    - fsstore.Store.resolveQueueID
+
+  Consumes:
+    - store.QueueRef
+    - store.CreateQueueInput
+    - domain.Queue
+    - domain.QueueDetails
+    - fsstore.Store.openQueue
+    - fsstore.summarize
+
+  Invariants:
+    - Queue references MUST prefer an existing UUID over a matching name
+    - Destruction MUST hold the exclusive lock until the queue directory is removed
+
+  Scenario (happy-path): Resolve by name
+    Given one queue named work
+    When a caller reads work
+    Then the caller receives that queue and its summary
+
+  Scenario (negative): Ambiguous name
+    Given two queues named work
+    When a caller resolves work
+    Then resolution fails without selecting either queue

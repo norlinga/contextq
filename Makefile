@@ -14,6 +14,12 @@ TRELLIS_SIDECARS := \
 	internal/cli/item.go.trellis \
 	internal/domain/domain.go.trellis \
 	internal/store/store.go.trellis \
+	internal/fsstore/item.go.trellis \
+	internal/fsstore/journal.go.trellis \
+	internal/fsstore/lock.go.trellis \
+	internal/fsstore/persistence.go.trellis \
+	internal/fsstore/projection.go.trellis \
+	internal/fsstore/queue.go.trellis \
 	internal/fsstore/sync_windows.go.trellis \
 	internal/fsstore/sync_other.go.trellis \
 	internal/fsstore/store.go.trellis

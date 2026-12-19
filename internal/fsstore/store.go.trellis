@@ -2,7 +2,6 @@
 @stability: internal
 @since: 2026-05-17
 @reviewed: 2026-12-19
-@allow-many-consumes: "Filesystem backend adapter binds the storage contract, domain model, and transition rules into one persistence implementation."
 
 Feature: Filesystem Journal Store
   "Implements the contextq storage contract using per-queue append-only JSONL journals."
@@ -15,53 +14,22 @@ Feature: Filesystem Journal Store
 
   Consumes:
     - store.Store
-    - store.QueueRef
-    - store.CreateQueueInput
-    - store.ListItemsFilter
-    - domain.Queue
-    - domain.QueueDetails
-    - domain.Item
-    - domain.ItemDetails
-    - domain.ItemEvent
-    - domain.ItemState
-    - domain.ValidTransition
 
   Invariants:
-    - Lock waits MUST respect cancellation and stale operations MUST NOT recreate destroyed queues
-    - Accepted keys MUST leave space for claim and outcome metadata after JSON escaping
-    - Retrying a successful pop with the same worker and request ID MUST NOT claim a second item
-    - Journal order MUST determine FIFO even when timestamps tie and updates by ID MUST match the requested lifecycle
-    - Mutating operations MUST hold the target queue lock while deriving state and appending events
-    - The append-only journal MUST remain the source of truth for item lifecycle state
-    - Duplicate pushes MUST be rejected while the same key has an 'AVAILABLE' lifecycle in the same queue
-    - Pop MUST atomically claim the oldest 'AVAILABLE' lifecycle by enqueue order
-    - Concurrent mutation attempts MUST NOT create duplicate available lifecycles or duplicate claims
-    - Timestamps used for event ordering MUST be sampled inside the locked critical section
-    - Read operations on a queue's event journal MUST acquire a shared lock so they cannot observe a partially-flushed event line
-    - Atomic file writes MUST fsync the temp file before rename and on supported platforms fsync the parent directory after rename so durability survives a host crash
-    - Event journal appends that create a new file MUST on supported platforms fsync the parent directory so the file entry survives a host crash
+    - New MUST use UTC by default and honor an injected clock
+    - Store operations MUST preserve the filesystem storage contract
 
   OutOfScope:
     - SQLite persistence
     - Remote or multi-host coordination
     - CLI output formatting
 
-  Scenario (happy-path): Push and pop item
-    Given a queue with no available items for key 'pkg/foo.go'
-    When the key is pushed and then popped
-    Then the item is returned in state 'CLAIMED'
+  Scenario (happy-path): Injected clock
+    Given a fixed clock
+    When a store creates a queue
+    Then the timestamps match the supplied clock
 
-  Scenario (negative): Duplicate available key
-    Given a queue already has key 'pkg/foo.go' in state 'AVAILABLE'
-    When the same key is pushed again
-    Then the store rejects the push
-
-  Scenario (negative): Concurrent duplicate push
-    Given multiple workers push key 'pkg/foo.go' at the same time
-    When one push creates an 'AVAILABLE' lifecycle
-    Then every other concurrent duplicate push is rejected
-
-  Scenario (edge): Re-enqueue terminal key
-    Given the latest lifecycle for key 'pkg/foo.go' is in state 'FAILED'
-    When the same key is pushed again
-    Then a new item lifecycle is appended in state 'AVAILABLE'
+  Scenario (negative): Invalid queue
+    Given a new store
+    When a caller supplies empty instructions
+    Then creation fails
