@@ -1,7 +1,7 @@
 @owner: ContextQMaintainers
 @stability: internal
 @since: 2026-05-17
-@reviewed: 2026-12-18
+@reviewed: 2026-12-19
 
 Feature: Go Module Definition
   "Declares the contextq Go module and its direct application dependencies."
